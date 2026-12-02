@@ -39,7 +39,10 @@ class MemoryStorage {
   }
 }
 
-const makeStore = () => new Store({ storage: new MemoryStorage() }, { PASSWORD_PEPPER: "test-only-pepper-value-32-bytes-minimum" });
+const makeStore = (env = {}) => new Store({ storage: new MemoryStorage() }, {
+  PASSWORD_PEPPER: "test-only-pepper-value-32-bytes-minimum",
+  ...env,
+});
 const post = (store, path, body, headers = {}) => store.fetch(new Request(`https://compass.test${path}`, {
   method: "POST",
   headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.1", ...headers },
@@ -96,4 +99,49 @@ test("account authentication fails closed without a sufficiently long pepper", a
   const store = new Store({ storage: new MemoryStorage() }, { PASSWORD_PEPPER: "too-short" });
   const response = await post(store, "/api/auth/register", { email: "user@example.com", password: "a secure password" });
   assert.equal(response.status, 503);
+});
+
+test("Gemini requires a signed-in account and a configured secret", async () => {
+  const store = makeStore();
+  const body = { task: "today", prompt: "Help me choose one study action." };
+  const guestResponse = await post(store, "/api/gemini", body);
+  assert.equal(guestResponse.status, 401);
+
+  const registered = await post(store, "/api/auth/register", { email: "gemini@example.com", password: "a secure password" });
+  const signedInResponse = await store.fetch(new Request("https://compass.test/api/gemini", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: `bc_session=${sessionOf(registered)}` },
+    body: JSON.stringify(body),
+  }));
+  assert.equal(signedInResponse.status, 503);
+});
+
+test("Gemini requests use the Worker secret and return only generated text", async () => {
+  const store = makeStore({ GEMINI_API_KEY: "test-gemini-key" });
+  const registered = await post(store, "/api/auth/register", { email: "assistant@example.com", password: "a secure password" });
+  const originalFetch = globalThis.fetch;
+  let upstreamRequest;
+  globalThis.fetch = async (url, options) => {
+    upstreamRequest = { url: String(url), options };
+    return new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: "Start with one 20-minute Revit practice task." }] } }],
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const response = await store.fetch(new Request("https://compass.test/api/gemini", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: `bc_session=${sessionOf(registered)}`, "cf-connecting-ip": "203.0.113.8" },
+      body: JSON.stringify({ task: "today", prompt: "Help me pick one action.", context: '{"goal":"Build a civil engineering portfolio"}' }),
+    }));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { text: "Start with one 20-minute Revit practice task." });
+    assert.equal(upstreamRequest.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent");
+    assert.equal(upstreamRequest.options.headers["x-goog-api-key"], "test-gemini-key");
+    const requestBody = JSON.parse(upstreamRequest.options.body);
+    assert.match(requestBody.systemInstruction.parts[0].text, /Compass/);
+    assert.match(requestBody.contents[0].parts[0].text, /Build a civil engineering portfolio/);
+    assert.doesNotMatch(upstreamRequest.options.body, /test-gemini-key/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
