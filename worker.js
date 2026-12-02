@@ -1,49 +1,166 @@
-// Blueprint Compass: serves the app (static files) and keeps ONE synced copy of your data.
-// Your PIN lives in the APP_PIN secret. Data lives in a Durable Object (strongly consistent, free plan OK).
+// Blueprint Compass: per-account authentication and profile sync.
 
-const J = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json", "cache-control": "no-store" } });
-
-// constant-time string compare
+const J = (o, s = 200, headers = {}) => new Response(JSON.stringify(o), {
+  status: s,
+  headers: { "content-type": "application/json", "cache-control": "no-store", ...headers },
+});
+const enc = new TextEncoder();
+const DAY = 864e5;
+const SESSION_DAYS = 30;
+const bytesToHex = bytes => [...new Uint8Array(bytes)].map(x => x.toString(16).padStart(2, "0")).join("");
+const sha256 = async value => bytesToHex(await crypto.subtle.digest("SHA-256", enc.encode(value)));
+const randomHex = size => bytesToHex(crypto.getRandomValues(new Uint8Array(size)));
+const cookie = (req, name) => {
+  const header = req.headers.get("cookie") || "";
+  const item = header.split(";").map(x => x.trim()).find(x => x.startsWith(name + "="));
+  return item ? item.slice(name.length + 1) : "";
+};
+const sessionCookie = token => `bc_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}`;
+const expiredCookie = "bc_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0";
+const passwordVerifier = async (password, salt, pepper) => {
+  const key = await crypto.subtle.importKey("raw", enc.encode(pepper), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return bytesToHex(await crypto.subtle.sign("HMAC", key, enc.encode(salt + ":" + password)));
+};
 const same = (a, b) => {
-  const x = new TextEncoder().encode(a), y = new TextEncoder().encode(b);
+  const x = enc.encode(a), y = enc.encode(b);
   let r = x.length ^ y.length;
   for (let i = 0; i < Math.max(x.length, y.length); i++) r |= (x[i] || 0) ^ (y[i] || 0);
   return r === 0;
 };
 
+const readJson = async req => {
+  try { return await req.json(); } catch { return null; }
+};
+
 export class Store {
   constructor(state, env) { this.st = state.storage; this.env = env; }
   async fetch(req) {
-    const pin = this.env.APP_PIN;
-    if (!pin) return J({ error: "APP_PIN is not set" }, 501);
-    const now = Date.now(), ip = req.headers.get("cf-connecting-ip") || "x";
-    let f = (await this.st.get("f:" + ip)) || { n: 0, t: now };
-    if (now - f.t > 36e5) f = { n: 0, t: now };
-    if (f.n >= 10) return J({ error: "too many attempts" }, 429);
-    const given = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
-    if (!same(given, pin)) { f.n++; await this.st.put("f:" + ip, f); return J({ error: "wrong pin" }, 401); }
-    let doc = (await this.st.get("doc")) || { rev: 0, data: null };
-    if (req.method === "GET") return J(doc);
-    if (req.method === "PUT") {
-      const b = await req.json().catch(() => null);
-      if (!b || typeof b.data !== "object" || b.data === null) return J({ error: "bad request" }, 400);
-      if (JSON.stringify(b.data).length > 1.5e6) return J({ error: "too large" }, 413);
-      if (b.rev !== doc.rev) return J({ error: "conflict", ...doc }, 409);   // someone saved first: client merges and retries
-      doc = { rev: doc.rev + 1, data: b.data, t: now };
-      await this.st.put("doc", doc);
-      return J({ rev: doc.rev });
+    const { pathname } = new URL(req.url);
+    if (pathname === "/api/auth/register" && req.method === "POST") return this.register(req);
+    if (pathname === "/api/auth/login" && req.method === "POST") return this.login(req);
+    if (pathname === "/api/auth/logout" && req.method === "POST") return this.logout(req);
+    if (pathname === "/api/auth/me" && req.method === "GET") {
+      const user = await this.userFor(req);
+      return user ? J({ id: user.id, email: user.email }) : J({ error: "unauthorized" }, 401);
     }
-    return J({ error: "method not allowed" }, 405);
+    if (pathname === "/api/sync") return this.sync(req);
+    return J({ error: "not found" }, 404);
+  }
+
+  async rateLimited(req, action) {
+    const ip = req.headers.get("cf-connecting-ip") || "unknown";
+    const key = "rate:" + await sha256(action + ":" + ip);
+    const now = Date.now(), entry = await this.st.get(key);
+    if (entry && now - entry.start < 36e5 && entry.count >= (action === "login" ? 20 : 10)) return true;
+    if (!entry || now - entry.start >= 36e5) await this.st.put(key, { start: now, count: 1 });
+    else await this.st.put(key, { start: entry.start, count: entry.count + 1 });
+    return false;
+  }
+
+  async register(req) {
+    if (!this.env.PASSWORD_PEPPER || this.env.PASSWORD_PEPPER.length < 32) return J({ error: "Account authentication is not configured." }, 503);
+    if (await this.rateLimited(req, "register")) return J({ error: "too many attempts; try again later" }, 429);
+    const body = await readJson(req);
+    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    const password = typeof body?.password === "string" ? body.password : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return J({ error: "Enter a valid email address." }, 400);
+    if (password.length < 10 || password.length > 128) return J({ error: "Use a password between 10 and 128 characters." }, 400);
+
+    const id = randomHex(16), salt = randomHex(16), verifier = await passwordVerifier(password, salt, this.env.PASSWORD_PEPPER), now = Date.now();
+    const created = await this.st.transaction(async txn => {
+      if (await txn.get("email:" + email)) return false;
+      await txn.put("email:" + email, id);
+      await txn.put("account:" + id, { id, email, salt, verifier, createdAt: now, revision: 0, data: null });
+      return true;
+    });
+    if (!created) return J({ error: "An account with that email already exists. Sign in instead." }, 409);
+    return this.createSession(id);
+  }
+
+  async login(req) {
+    if (!this.env.PASSWORD_PEPPER || this.env.PASSWORD_PEPPER.length < 32) return J({ error: "Account authentication is not configured." }, 503);
+    const body = await readJson(req);
+    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    const password = typeof body?.password === "string" ? body.password : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || password.length > 128) {
+      return J({ error: "Email or password is incorrect." }, 401);
+    }
+    if (await this.rateLimited(req, "login")) return J({ error: "Too many sign-in attempts. Try again later." }, 429);
+
+    const id = await this.st.get("email:" + email);
+    const account = id && await this.st.get("account:" + id);
+    const salt = account ? account.salt : "00000000000000000000000000000000";
+    const candidate = await passwordVerifier(password, salt, this.env.PASSWORD_PEPPER);
+    if (!account || !same(candidate, account.verifier)) return J({ error: "Email or password is incorrect." }, 401);
+    return this.createSession(account.id);
+  }
+
+  async createSession(id) {
+    const token = randomHex(32), expires = Date.now() + SESSION_DAYS * DAY;
+    await this.st.put("session:" + await sha256(token), { id, expires });
+    const account = await this.st.get("account:" + id);
+    return J({ id: account.id, email: account.email }, 200, { "set-cookie": sessionCookie(token) });
+  }
+
+  async userFor(req) {
+    const token = cookie(req, "bc_session");
+    if (!token) return null;
+    const key = "session:" + await sha256(token), session = await this.st.get(key);
+    if (!session) return null;
+    if (session.expires <= Date.now()) {
+      await this.st.delete(key);
+      return null;
+    }
+    const account = await this.st.get("account:" + session.id);
+    return account ? { ...account, sessionKey: key } : null;
+  }
+
+  async logout(req) {
+    const user = await this.userFor(req);
+    if (user) await this.st.delete(user.sessionKey);
+    return J({ ok: true }, 200, { "set-cookie": expiredCookie });
+  }
+
+  async sync(req) {
+    const user = await this.userFor(req);
+    if (!user) return J({ error: "unauthorized" }, 401);
+    if (req.method === "GET") return J({ rev: user.revision, data: user.data });
+    if (req.method === "DELETE") {
+      const revision = await this.st.transaction(async txn => {
+        const account = await txn.get("account:" + user.id);
+        account.revision++;
+        account.data = null;
+        await txn.put("account:" + account.id, account);
+        return account.revision;
+      });
+      return J({ rev: revision });
+    }
+    if (req.method !== "PUT") return J({ error: "method not allowed" }, 405);
+    const body = await readJson(req);
+    if (!body || typeof body.data !== "object" || body.data === null || Array.isArray(body.data)) return J({ error: "bad request" }, 400);
+    if (JSON.stringify(body.data).length > 1.5e6) return J({ error: "profile is too large" }, 413);
+    if (!Number.isInteger(body.rev) || body.rev !== user.revision) {
+      return J({ error: "conflict", rev: user.revision, data: user.data }, 409);
+    }
+    const result = await this.st.transaction(async txn => {
+      const account = await txn.get("account:" + user.id);
+      if (account.revision !== body.rev) return { conflict: true, rev: account.revision, data: account.data };
+      account.revision++;
+      account.data = body.data;
+      await txn.put("account:" + account.id, account);
+      return { rev: account.revision };
+    });
+    return result.conflict ? J({ error: "conflict", rev: result.rev, data: result.data }, 409) : J({ rev: result.rev });
   }
 }
 
 export default {
   async fetch(req, env) {
     const u = new URL(req.url);
-    if (u.pathname === "/api/sync") {
+    if (u.pathname.startsWith("/api/")) {
       const o = req.headers.get("origin");
       if (o && o !== u.origin) return J({ error: "forbidden" }, 403);   // same-origin only
-      return env.STORE.get(env.STORE.idFromName("me")).fetch(req);
+      return env.STORE.get(env.STORE.idFromName("accounts")).fetch(req);
     }
 
     const leaf = u.pathname.split("/").pop();
