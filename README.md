@@ -1,6 +1,6 @@
 # Blueprint Compass
 
-Blueprint Compass is an installable, offline-capable PWA. Its application shell and shared content are in `public/`; the Cloudflare Worker and deployment configuration stay at the repository root.
+Blueprint Compass is an installable, offline-capable PWA. Deploy it as a Cloudflare Worker with Static Assets, not as a Pages-only project: `worker.js` provides account sync and `wrangler.jsonc` serves `public/` and binds the profile store.
 
 ## Deploy to Cloudflare
 
@@ -8,11 +8,11 @@ For the first deployment, install Node.js and run these commands from the reposi
 
 ```sh
 npx wrangler login
-npx wrangler secret put PASSWORD_PEPPER
 npx wrangler deploy
+npx wrangler secret put PASSWORD_PEPPER
 ```
 
-Keep the Worker name in `wrangler.jsonc` to update the existing deployment. When prompted, use a unique random secret of at least 32 characters for `PASSWORD_PEPPER`; keep it in Cloudflare and never in GitHub or app code. Do not change it after users create accounts: existing passwords depend on it.
+The first deploy creates the Worker and its bindings; setting the secret afterward creates a new deployment with account authentication enabled. Keep the Worker name in `wrangler.jsonc` to update this deployment. When prompted for `PASSWORD_PEPPER`, use a unique random secret of at least 32 characters; keep it in Cloudflare and never in GitHub or app code. Do not change it after users create accounts: existing passwords depend on it.
 
 New users can try the app without an account. A dismissible prompt on the first-plan and home screens offers account creation or sign-in for syncing, and can be postponed for seven days. Guest progress is stored on that device until the user signs in; creating an account transfers the guest progress, while signing into an existing account brings that account's profile to the device. Appearance settings remain local. There is no data export.
 
