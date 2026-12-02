@@ -1,0 +1,59 @@
+{
+  "name": "Blueprint Compass",
+  "short_name": "Compass",
+  "description": "One next action, every day: skills, general habits, English, trading and gym.",
+  "id": "./",
+  "start_url": "./?p=index&source=pwa",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#02462E",
+  "theme_color": "#02462E",
+  "categories": [
+    "productivity",
+    "education",
+    "lifestyle"
+  ],
+  "icons": [
+    {
+      "src": "assets/icons/c2-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/icons/c2-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/icons/c2-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Now",
+      "url": "./?p=now",
+      "icons": [
+        {
+          "src": "assets/icons/c2-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Tracker",
+      "url": "./?p=tracker",
+      "icons": [
+        {
+          "src": "assets/icons/c2-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    }
+  ]
+}

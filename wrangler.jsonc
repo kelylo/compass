@@ -1,0 +1,13 @@
+{
+  // Same name as your current Worker, so the address stays raspy-wildflower-bc5c.kelylo.workers.dev
+  "name": "raspy-wildflower-bc5c",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-10",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/*.html"]
+  },
+  "durable_objects": { "bindings": [{ "name": "STORE", "class_name": "Store" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Store"] }]
+}
