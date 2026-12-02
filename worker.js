@@ -59,7 +59,7 @@ export class Store {
   }
 
   async register(req) {
-    if (!this.env.PASSWORD_PEPPER || this.env.PASSWORD_PEPPER.length < 32) return J({ error: "Account authentication is not configured." }, 503);
+    if (!this.env.PASSWORD_PEPPER || this.env.PASSWORD_PEPPER.length < 32) return J({ error: "Account access is unavailable until the Worker PASSWORD_PEPPER secret is configured (at least 32 characters)." }, 503);
     if (await this.rateLimited(req, "register")) return J({ error: "too many attempts; try again later" }, 429);
     const body = await readJson(req);
     const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
@@ -79,7 +79,7 @@ export class Store {
   }
 
   async login(req) {
-    if (!this.env.PASSWORD_PEPPER || this.env.PASSWORD_PEPPER.length < 32) return J({ error: "Account authentication is not configured." }, 503);
+    if (!this.env.PASSWORD_PEPPER || this.env.PASSWORD_PEPPER.length < 32) return J({ error: "Account access is unavailable until the Worker PASSWORD_PEPPER secret is configured (at least 32 characters)." }, 503);
     const body = await readJson(req);
     const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
     const password = typeof body?.password === "string" ? body.password : "";

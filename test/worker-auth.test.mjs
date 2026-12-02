@@ -99,6 +99,7 @@ test("account authentication fails closed without a sufficiently long pepper", a
   const store = new Store({ storage: new MemoryStorage() }, { PASSWORD_PEPPER: "too-short" });
   const response = await post(store, "/api/auth/register", { email: "user@example.com", password: "a secure password" });
   assert.equal(response.status, 503);
+  assert.match((await response.json()).error, /PASSWORD_PEPPER/);
 });
 
 test("Gemini requires a signed-in account and a configured secret", async () => {
