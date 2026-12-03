@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("../worker.js", import.meta.url), "utf8");
+const mealClientSource = await readFile(new URL("../public/assets/js/meals.js", import.meta.url), "utf8");
 const { Store, default: worker } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 
 class MemoryStorage {
@@ -65,6 +66,16 @@ const getState = async store => (await (await get(
   store,
   `/api/mock-meals/state?sessionId=${sessionId}`,
 )).json());
+
+test("meal workflow contains no live university adapter or activation flag", () => {
+  const mockRoute = source.slice(source.indexOf("async mockMeals(req, url)"), source.indexOf("async sync(req)"));
+  const universityHosts = /gs-api\.onou\.dz|api-webetu\.mesrs\.dz/i;
+
+  assert.doesNotMatch(mockRoute, universityHosts);
+  assert.doesNotMatch(mockRoute, /\bfetch\s*\(/);
+  assert.doesNotMatch(mealClientSource, universityHosts);
+  assert.doesNotMatch(source, /LIVE_BOOKING_ENABLED/);
+});
 
 test("mock catalog only exposes clearly marked sample IDs", async () => {
   const response = await get(makeStore(), "/api/mock-meals/catalog");
