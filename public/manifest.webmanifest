@@ -1,7 +1,7 @@
 {
   "name": "Blueprint Compass",
   "short_name": "Compass",
-  "description": "One next action every day, plus private routine-based mock meal automation.",
+  "description": "One next action, every day.",
   "id": "./",
   "start_url": "./?p=index&source=pwa",
   "scope": "./",
@@ -32,38 +32,6 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
-    }
-  ],
-  "shortcuts": [
-    {
-      "name": "Now",
-      "url": "./?p=now",
-      "icons": [
-        {
-          "src": "assets/icons/c2-192.png",
-          "sizes": "192x192"
-        }
-      ]
-    },
-    {
-      "name": "Meals",
-      "url": "./?p=meals",
-      "icons": [
-        {
-          "src": "assets/icons/c2-192.png",
-          "sizes": "192x192"
-        }
-      ]
-    },
-    {
-      "name": "Tracker",
-      "url": "./?p=tracker",
-      "icons": [
-        {
-          "src": "assets/icons/c2-192.png",
-          "sizes": "192x192"
-        }
-      ]
     }
   ]
 }

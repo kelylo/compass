@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#02462E">
+  <meta name="description" content="A quiet, local-only focus timer for Blueprint Compass.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' https: http: blob:; connect-src 'self'; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <title>Focus · Blueprint Compass</title>
+  <link rel="stylesheet" href="assets/css/focus.css">
+</head>
+<body>
+  <main class="setup" id="setup">
+    <header class="topline">
+      <a class="back" href="index.html" aria-label="Back to Compass">← <span>Compass</span></a>
+      <p class="eyebrow">BLUEPRINT COMPASS · FOCUS</p>
+      <span class="local-badge">Saved on this device</span>
+    </header>
+    <div class="setup-grid">
+      <section class="intro">
+        <p class="eyebrow">ONE THING AT A TIME</p>
+        <h1>Make room<br>for focus.</h1>
+        <p class="intro-copy">Choose a block, settle in, and give your attention one place to land.</p>
+        <svg class="intro-mark" viewBox="0 0 220 160" role="img" aria-labelledby="mark-title">
+          <title id="mark-title">A mountain peak and rising sun</title>
+          <circle cx="162" cy="50" r="25" fill="var(--gold)"/>
+          <path d="M12 142 79 48l27 38 24-29 78 85H12Z" fill="var(--forest)"/>
+          <path d="m79 48 18 26-15-6-10 10-7-8 14-22Zm51 9 23 25-18-6-12 9-9-10 16-18Z" fill="var(--cream)"/>
+          <path d="M13 142h195" stroke="var(--gold)" stroke-width="5" stroke-linecap="round"/>
+        </svg>
+      </section>
+
+      <section class="panel" aria-labelledby="setup-title">
+        <div class="panel-heading">
+          <div><p class="eyebrow">YOUR SESSION</p><h2 id="setup-title">Set your pace</h2></div>
+          <span class="task-chip" id="task-chip" hidden></span>
+        </div>
+        <fieldset class="field duration-field">
+          <legend>Duration <span id="duration-readout">25 min</span></legend>
+          <div class="presets" role="group" aria-label="Duration presets">
+            <button type="button" class="preset" data-minutes="15">15</button>
+            <button type="button" class="preset selected" data-minutes="25">25</button>
+            <button type="button" class="preset" data-minutes="50">50</button>
+            <button type="button" class="preset" data-minutes="90">90</button>
+          </div>
+          <label class="sr-only" for="duration">Custom duration in minutes, 1 to 180</label>
+          <input id="duration" type="range" min="1" max="180" value="25">
+          <div class="range-labels"><span>1 min</span><span>180 min</span></div>
+        </fieldset>
+
+        <div class="field">
+          <label for="scene">Scene</label>
+          <select id="scene">
+            <option value="bear">Hiking bear</option>
+            <option value="panda">Calm panda</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="view">Scene palette</label>
+          <select id="view"></select>
+          <p class="help">Focus time unlocks optional sky and color variations.</p>
+        </div>
+
+        <div class="field">
+          <label for="task">Task <span class="optional">(optional)</span></label>
+          <select id="task"><option value="">No task</option></select>
+        </div>
+
+        <div class="field">
+          <label for="sound">Sound</label>
+          <select id="sound">
+            <option value="none">None</option>
+            <option value="rain">Built-in · Soft rain</option>
+            <option value="brown">Built-in · Brown noise</option>
+            <option value="pink">Built-in · Pink noise</option>
+            <option value="white">Built-in · White noise</option>
+            <option value="file">My music</option>
+            <option value="link">Link</option>
+          </select>
+          <p class="help">Music may stop if an iPhone screen locks. Audio playback is best effort in the background.</p>
+        </div>
+
+        <div class="sound-options" id="file-options" hidden>
+          <label class="file-button" for="audio-files">Choose audio files</label>
+          <button type="button" class="secondary small" id="remove-file" hidden>Remove selected file</button>
+          <input id="audio-files" type="file" accept="audio/*" multiple hidden>
+          <p class="help" id="file-status">Files stay in this browser on this device (up to 100 MB each).</p>
+          <div class="playlist-row">
+            <label for="track-select">Playlist</label>
+            <select id="track-select"></select>
+          </div>
+          <div class="toggle-row">
+            <label><input id="shuffle" type="checkbox"> Shuffle</label>
+            <label><input id="loop" type="checkbox" checked> Loop</label>
+          </div>
+        </div>
+
+        <div class="sound-options" id="link-options" hidden>
+          <div class="field compact">
+            <label for="link-kind">Link type</label>
+            <select id="link-kind"><option value="audio_url">Direct audio (.mp3 or .m4a)</option><option value="youtube">YouTube</option></select>
+          </div>
+          <div class="field compact">
+            <label for="link-url">Audio or YouTube URL</label>
+            <input id="link-url" type="url" autocomplete="url" placeholder="https://…">
+          </div>
+          <div class="field compact">
+            <label for="link-title">Title</label>
+            <input id="link-title" type="text" maxlength="100" placeholder="A name for this track">
+          </div>
+          <button type="button" class="secondary small" id="save-link">Save link</button>
+          <div class="playlist-row">
+            <label for="link-select">Saved links</label>
+            <select id="link-select"></select>
+          </div>
+          <div class="link-actions">
+            <button type="button" class="secondary small" id="open-youtube" hidden>Open in YouTube</button>
+            <button type="button" class="secondary small" id="remove-link" hidden>Remove link</button>
+          </div>
+          <label class="toggle-inline" id="youtube-mini-row" hidden><input id="youtube-mini" type="checkbox"> Use official mini player in session</label>
+          <p class="help">YouTube audio cannot be separated from its video; open it in YouTube or use the official video player.</p>
+        </div>
+
+        <div class="volume-row" id="volume-row">
+          <label for="volume">Volume <span id="volume-readout">35%</span></label>
+          <input id="volume" type="range" min="0" max="100" value="35">
+          <button type="button" class="secondary small" id="mute" aria-pressed="false">Mute</button>
+        </div>
+        <p class="status" id="setup-status" role="status" aria-live="polite"></p>
+        <button type="button" class="start-button" id="start">Start focus <span aria-hidden="true">→</span></button>
+        <label class="auto-tick"><input id="auto-tick" type="checkbox" checked> Tick the next task motivator when I finish</label>
+        <label class="auto-tick"><input id="end-chime" type="checkbox"> Play a quiet chime at the end</label>
+      </section>
+    </div>
+    <footer class="privacy-note">Your sessions stay in this browser. Audio files are stored locally and are never uploaded.</footer>
+  </main>
+
+  <section class="session" id="session" aria-label="Focus session" hidden>
+    <div class="scene" id="scene-art" aria-hidden="true"></div>
+    <div class="session-top">
+      <a class="session-brand" href="index.html">← Compass</a>
+      <span class="session-task" id="session-task"></span>
+      <button type="button" class="icon-button" id="fullscreen" aria-label="Toggle fullscreen">⛶</button>
+    </div>
+    <div class="timer-content" id="timer-content">
+      <p class="session-label" id="session-label">FOCUS BLOCK</p>
+      <div class="timer" id="timer" role="timer" aria-label="Time remaining" aria-live="off">25:00</div>
+      <p class="timer-status" id="timer-status">One breath. One next step.</p>
+      <div class="progress-track" role="progressbar" id="progress" aria-label="Session progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="progress-bar"></span></div>
+      <div class="controls" id="controls">
+        <button type="button" class="control-button primary-control" id="pause">Pause</button>
+        <div class="sound-control" id="session-sound-control">
+          <button type="button" class="control-button" id="session-mute" aria-label="Mute sound" aria-pressed="false">Sound on</button>
+          <label class="sr-only" for="session-volume">Session volume</label>
+          <input id="session-volume" type="range" min="0" max="100" value="35">
+        </div>
+        <button type="button" class="control-button" id="end">End</button>
+      </div>
+      <p class="feature-hint" id="wake-hint" hidden>Keep this screen open to help prevent it from sleeping.</p>
+      <p class="feature-hint" id="session-status" role="status" aria-live="polite"></p>
+    </div>
+    <div class="youtube-player" id="youtube-player" hidden></div>
+    <div class="finish-card" id="finish-card" tabindex="-1" hidden>
+      <p class="eyebrow">BLOCK COMPLETE</p>
+      <h2 id="finish-title">Well done.</h2>
+      <p id="finish-copy"></p>
+      <div class="finish-stats" id="finish-stats"></div>
+      <div class="finish-actions">
+        <button type="button" class="secondary" id="rest">Rest 5 min</button>
+        <button type="button" class="secondary" id="another">Another session</button>
+        <button type="button" class="start-button" id="done">Done</button>
+      </div>
+      <p class="undo" id="undo" role="status" hidden></p>
+    </div>
+    <div class="celebration" id="celebration" role="status" aria-live="polite" hidden>
+      <span aria-hidden="true">✦</span><strong>Beautiful work.</strong>
+      <button type="button" id="skip-celebration">Continue</button>
+    </div>
+    <audio id="audio" preload="auto"></audio>
+  </section>
+  <script src="assets/js/focus.js" defer></script>
+</body>
+</html>

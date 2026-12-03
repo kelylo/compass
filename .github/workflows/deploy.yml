@@ -21,22 +21,26 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Test offline meal executor
-        run: python -m unittest discover -s meal_executor/tests -v
       - name: Validate application files
         run: |
           node --check public/assets/js/app.js
-          node --check public/assets/js/meals.js
+          node --check public/assets/js/sync.js
+          node --check public/assets/js/enhancements.js
+          node --check public/assets/js/report.js
+          node --check public/assets/js/focus.js
           node --check public/assets/js/data.js
           node --check public/sw.js
-          node --input-type=module --check < worker.js
-          node --input-type=module --check < meal_automation.js
+          node --check worker/src/index.mjs
           node -e "JSON.parse(require('fs').readFileSync('public/manifest.webmanifest', 'utf8'))"
           node --test test/*.test.mjs
+      - name: Apply D1 migrations
+        if: ${{ env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != '' }}
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4"
+          command: d1 migrations apply compass --remote --config worker/wrangler.toml
       - name: Deploy Worker and PWA assets
         if: ${{ env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != '' }}
         uses: cloudflare/wrangler-action@v4
@@ -44,7 +48,7 @@ jobs:
           apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "4"
-          command: deploy
+          command: deploy --config worker/wrangler.toml
       - name: Explain skipped deployment
         if: ${{ env.CLOUDFLARE_API_TOKEN == '' || env.CLOUDFLARE_ACCOUNT_ID == '' }}
         run: echo "Tests passed; add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID repository secrets to enable deployment."
