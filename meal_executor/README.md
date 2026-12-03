@@ -2,7 +2,7 @@
 
 The existing Compass PWA now includes a meal planner at `/?p=meals`. It connects only to the same-origin `/api/mock-meals/*` routes in `worker.js`. The mock catalog uses `mock-` IDs, is isolated by an anonymous browser-generated mock session, and never contacts WebEtu, ONOU, or Telegram. It does not request or store university credentials, tokens, UUIDs, or student identifiers. There is no live-booking configuration switch.
 
-The flow supports date, sample meal, and sample restaurant selection; restaurant-grouped previews; explicit confirmation; per-slot mock submission locks; verified mock outcomes; duplicate prevention; cancellation; upcoming/history status; and deduplicated Telegram-style mock events. Confirmation and cancellation modify only mock data stored by the existing Compass Durable Object.
+The flow supports date, sample meal, and sample restaurant selection; restaurant-grouped previews; explicit confirmation; per-slot mock submission locks; verified mock outcomes; duplicate prevention; cancellation; upcoming/history status; and deduplicated Telegram-style mock events. Mock state is stored in a dedicated Durable Object, separate from account/profile data.
 
 The Python executor below remains a separate offline safety engine. Its client and validator protocols are extension seams, not live integrations.
 

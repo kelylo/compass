@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("../worker.js", import.meta.url), "utf8");
-const { Store } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+const { Store, default: worker } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 
 class MemoryStorage {
   values = new Map();
@@ -73,6 +73,23 @@ test("mock catalog only exposes clearly marked sample IDs", async () => {
   assert.equal(body.mode, "mock");
   assert.ok(body.menus.every(item => item.id.startsWith("mock-")));
   assert.ok(body.restaurants.every(item => item.id.startsWith("mock-")));
+});
+
+test("the public Worker routes meal mock state to its isolated Durable Object", async () => {
+  const instances = new Map();
+  const env = {
+    STORE: {
+      idFromName: name => name,
+      get: name => {
+        if (!instances.has(name)) instances.set(name, new Store({ storage: new MemoryStorage() }, {}));
+        return instances.get(name);
+      },
+    },
+  };
+  const response = await worker.fetch(new Request("https://compass.test/api/mock-meals/catalog"), env);
+
+  assert.equal(response.status, 200);
+  assert.deepEqual([...instances.keys()], ["mock-meals"]);
 });
 
 test("plan creation rejects repeated and non-catalog slots", async () => {

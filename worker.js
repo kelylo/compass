@@ -440,7 +440,8 @@ export default {
     if (u.pathname.startsWith("/api/")) {
       const o = req.headers.get("origin");
       if (o && o !== u.origin) return J({ error: "forbidden" }, 403);   // same-origin only
-      return env.STORE.get(env.STORE.idFromName("accounts")).fetch(req);
+      const storeName = u.pathname.startsWith("/api/mock-meals/") ? "mock-meals" : "accounts";
+      return env.STORE.get(env.STORE.idFromName(storeName)).fetch(req);
     }
 
     const leaf = u.pathname.split("/").pop();
