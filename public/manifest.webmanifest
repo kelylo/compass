@@ -1,7 +1,7 @@
 {
   "name": "Blueprint Compass",
   "short_name": "Compass",
-  "description": "One next action, every day: skills, general habits, English, trading and gym.",
+  "description": "One next action every day, plus a safe demo meal reservation planner.",
   "id": "./",
   "start_url": "./?p=index&source=pwa",
   "scope": "./",
@@ -38,6 +38,16 @@
     {
       "name": "Now",
       "url": "./?p=now",
+      "icons": [
+        {
+          "src": "assets/icons/c2-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Meals",
+      "url": "./?p=meals",
       "icons": [
         {
           "src": "assets/icons/c2-192.png",

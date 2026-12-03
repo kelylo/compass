@@ -31,6 +31,40 @@ const same = (a, b) => {
 const readJson = async req => {
   try { return await req.json(); } catch { return null; }
 };
+const MOCK_MEAL_MENUS = [
+  { id: "mock-menu-breakfast", name: "Breakfast · sample menu" },
+  { id: "mock-menu-lunch", name: "Lunch · sample menu" },
+  { id: "mock-menu-dinner", name: "Dinner · sample menu" },
+];
+const MOCK_MEAL_DEPOTS = [
+  { id: "mock-depot-central", name: "Sample Restaurant · Central" },
+  { id: "mock-depot-campus", name: "Sample Restaurant · Campus" },
+];
+const mockMealSessionId = value => typeof value === "string" && /^[a-f0-9]{32}$/.test(value) ? value : "";
+const mockMealState = () => ({ plans: [], reservations: [], locks: [], notifications: [] });
+const mockMealSlotKey = slot => JSON.stringify([slot.serviceDate, slot.menuTypeId, slot.depotId]);
+const mockMealCanonicalPlan = plan => JSON.stringify({
+  planId: plan.id,
+  planVersion: plan.version,
+  expiresAt: plan.expiresAt,
+  slots: [...plan.slots].sort((a, b) => mockMealSlotKey(a).localeCompare(mockMealSlotKey(b))),
+});
+const mockMealNotification = (state, eventKey, type, message, now) => {
+  const existing = state.notifications.find(event => event.eventKey === eventKey);
+  if (existing) return existing;
+  const event = {
+    id: randomHex(12),
+    eventKey,
+    type,
+    message,
+    channel: "Telegram mock",
+    status: "MOCK_SENT",
+    createdAt: now,
+  };
+  state.notifications.unshift(event);
+  state.notifications = state.notifications.slice(0, 100);
+  return event;
+};
 
 export class Store {
   constructor(state, env) { this.st = state.storage; this.env = env; }
@@ -43,6 +77,7 @@ export class Store {
       const user = await this.userFor(req);
       return user ? J({ id: user.id, email: user.email }) : J({ error: "unauthorized" }, 401);
     }
+    if (pathname.startsWith("/api/mock-meals/")) return this.mockMeals(req, new URL(req.url));
     if (pathname === "/api/sync") return this.sync(req);
     if (pathname === "/api/gemini" && req.method === "POST") return this.gemini(req);
     return J({ error: "not found" }, 404);
@@ -120,6 +155,188 @@ export class Store {
     const user = await this.userFor(req);
     if (user) await this.st.delete(user.sessionKey);
     return J({ ok: true }, 200, { "set-cookie": expiredCookie });
+  }
+
+  async mockMeals(req, url) {
+    const path = url.pathname;
+    if (path === "/api/mock-meals/catalog" && req.method === "GET") {
+      return J({ mode: "mock", menus: MOCK_MEAL_MENUS, restaurants: MOCK_MEAL_DEPOTS });
+    }
+
+    if (Number(req.headers.get("content-length") || 0) > 20000) return J({ error: "Mock request is too large." }, 413);
+    const body = req.method === "GET" ? null : await readJson(req);
+    if (req.method !== "GET" && (!body || typeof body !== "object" || Array.isArray(body))) return J({ error: "Invalid mock request." }, 400);
+    const sessionId = mockMealSessionId(req.method === "GET" ? url.searchParams.get("sessionId") : body.sessionId);
+    if (!sessionId) return J({ error: "A valid local mock session is required." }, 400);
+    const storageKey = "mock-meals:" + await sha256(sessionId);
+
+    if (path === "/api/mock-meals/state" && req.method === "GET") {
+      return J(await this.st.get(storageKey) || mockMealState());
+    }
+
+    if (path === "/api/mock-meals/plans" && req.method === "POST") {
+      const inputSlots = body.slots;
+      if (!Array.isArray(inputSlots) || inputSlots.length < 1 || inputSlots.length > 30) {
+        return J({ error: "Choose between 1 and 30 meal slots." }, 400);
+      }
+      const menus = new Set(MOCK_MEAL_MENUS.map(item => item.id));
+      const depots = new Set(MOCK_MEAL_DEPOTS.map(item => item.id));
+      const slots = [];
+      for (const item of inputSlots) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return J({ error: "A mock slot is invalid." }, 400);
+        const { serviceDate, menuTypeId, depotId } = item;
+        const parsedDate = typeof serviceDate === "string" ? new Date(serviceDate + "T00:00:00.000Z") : null;
+        if (!parsedDate || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== serviceDate ||
+            parsedDate.toISOString().slice(0, 10) < new Date().toISOString().slice(0, 10)) {
+          return J({ error: "Choose a valid date today or later for this mock." }, 400);
+        }
+        if (!menus.has(menuTypeId) || !depots.has(depotId)) return J({ error: "Choose a sample meal and restaurant from the catalog." }, 400);
+        slots.push({ serviceDate, menuTypeId, depotId });
+      }
+      if (new Set(slots.map(mockMealSlotKey)).size !== slots.length) return J({ error: "This preview contains the same meal slot more than once." }, 409);
+
+      const now = Date.now();
+      const plan = {
+        id: randomHex(12),
+        version: 1,
+        slots,
+        status: "AWAITING_CONFIRMATION",
+        createdAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + 15 * 60 * 1000).toISOString(),
+      };
+      plan.hash = await sha256(mockMealCanonicalPlan(plan));
+      const result = await this.st.transaction(async txn => {
+        const state = await txn.get(storageKey) || mockMealState();
+        const duplicate = slots.find(slot =>
+          state.reservations.some(item => item.status === "BOOKED_VERIFIED" && mockMealSlotKey(item) === mockMealSlotKey(slot)) ||
+          state.locks.some(lock => ["SUBMITTING", "UNCERTAIN", "BOOKED_VERIFIED"].includes(lock.status) && lock.slotKey === mockMealSlotKey(slot))
+        );
+        if (duplicate) return { error: "A selected sample slot already has a reservation or active lock." };
+        state.plans.unshift(plan);
+        state.plans = state.plans.slice(0, 100);
+        await txn.put(storageKey, state);
+        return { plan };
+      });
+      return result.error ? J({ error: result.error }, 409) : J(result, 201);
+    }
+
+    const confirmMatch = path.match(/^\/api\/mock-meals\/plans\/([a-f0-9]{24})\/confirm$/);
+    if (confirmMatch && req.method === "POST") {
+      if (body.explicit !== true) return J({ error: "Explicit mock confirmation is required." }, 400);
+      const now = new Date().toISOString();
+      const result = await this.st.transaction(async txn => {
+        const state = await txn.get(storageKey) || mockMealState();
+        const plan = state.plans.find(item => item.id === confirmMatch[1]);
+        if (!plan) return { status: 404, error: "Mock preview not found." };
+        if (plan.status !== "AWAITING_CONFIRMATION") return { status: 409, error: "This mock preview has already been used." };
+        if (Date.parse(plan.expiresAt) <= Date.now()) {
+          plan.status = "EXPIRED";
+          await txn.put(storageKey, state);
+          return { status: 410, error: "This mock preview expired. Create a new preview." };
+        }
+        if (body.planHash !== plan.hash || await sha256(mockMealCanonicalPlan(plan)) !== plan.hash) {
+          plan.status = "STALE";
+          await txn.put(storageKey, state);
+          return { status: 409, error: "The mock preview changed. Create a new preview." };
+        }
+        const duplicate = plan.slots.find(slot =>
+          state.reservations.some(item => item.status === "BOOKED_VERIFIED" && mockMealSlotKey(item) === mockMealSlotKey(slot)) ||
+          state.locks.some(lock => ["SUBMITTING", "UNCERTAIN", "BOOKED_VERIFIED"].includes(lock.status) && lock.slotKey === mockMealSlotKey(slot))
+        );
+        if (duplicate) {
+          plan.status = "STALE";
+          await txn.put(storageKey, state);
+          return { status: 409, error: "A selected sample slot already has a reservation or active lock." };
+        }
+
+        plan.status = "SUBMITTING";
+        plan.lifecycle = [{ status: "SUBMITTING", at: now }];
+        for (const slot of plan.slots) {
+          state.locks.push({
+            slotKey: mockMealSlotKey(slot),
+            planId: plan.id,
+            status: "SUBMITTING",
+            updatedAt: now,
+          });
+        }
+        plan.lifecycle.push({ status: "LOCKS_WRITTEN", at: now });
+        plan.lifecycle.push({ status: "MOCK_SUBMISSION", at: now });
+        for (const slot of plan.slots) {
+          const reservation = {
+            id: randomHex(12),
+            ...slot,
+            planId: plan.id,
+            status: "BOOKED_VERIFIED",
+            createdAt: now,
+            updatedAt: now,
+          };
+          state.reservations.unshift(reservation);
+          const lock = state.locks.find(item => item.slotKey === mockMealSlotKey(slot) && item.planId === plan.id);
+          lock.status = "BOOKED_VERIFIED";
+          lock.updatedAt = now;
+        }
+        plan.status = "CONFIRMED";
+        plan.lifecycle.push({ status: "BOOKED_VERIFIED", at: now });
+        const notification = mockMealNotification(
+          state,
+          "reservation.confirmed:" + plan.id,
+          "reservation.confirmed",
+          `${plan.slots.length} sample meal reservation${plan.slots.length === 1 ? "" : "s"} confirmed in the mock.`,
+          now,
+        );
+        await txn.put(storageKey, state);
+        return { status: 200, plan, reservations: state.reservations, notification };
+      });
+      const { status = 200, ...payload } = result;
+      return J(payload, status);
+    }
+
+    const cancelMatch = path.match(/^\/api\/mock-meals\/reservations\/([a-f0-9]{24})\/cancel$/);
+    if (cancelMatch && req.method === "POST") {
+      const now = new Date().toISOString();
+      const result = await this.st.transaction(async txn => {
+        const state = await txn.get(storageKey) || mockMealState();
+        const reservation = state.reservations.find(item => item.id === cancelMatch[1]);
+        if (!reservation || reservation.status !== "BOOKED_VERIFIED") return { status: 404, error: "Upcoming mock reservation not found." };
+        reservation.status = "CANCELLED";
+        reservation.updatedAt = now;
+        const lock = state.locks.find(item => item.planId === reservation.planId && item.slotKey === mockMealSlotKey(reservation));
+        if (lock) {
+          lock.status = "CANCELLED";
+          lock.updatedAt = now;
+        }
+        const notification = mockMealNotification(
+          state,
+          "reservation.cancelled:" + reservation.id,
+          "reservation.cancelled",
+          "A sample meal reservation was cancelled in the mock.",
+          now,
+        );
+        await txn.put(storageKey, state);
+        return { status: 200, reservation, notification };
+      });
+      const { status = 200, ...payload } = result;
+      return J(payload, status);
+    }
+
+    if (path === "/api/mock-meals/telegram/test" && req.method === "POST") {
+      const now = new Date().toISOString();
+      const result = await this.st.transaction(async txn => {
+        const state = await txn.get(storageKey) || mockMealState();
+        const event = mockMealNotification(
+          state,
+          "telegram.test:" + sessionId,
+          "telegram.test",
+          "This is a test notification. No Telegram message was sent.",
+          now,
+        );
+        await txn.put(storageKey, state);
+        return { event, notifications: state.notifications };
+      });
+      return J(result);
+    }
+
+    return J({ error: "Mock meal route not found." }, 404);
   }
 
   async sync(req) {
@@ -229,7 +446,7 @@ export default {
     const leaf = u.pathname.split("/").pop();
     const page = leaf.replace(/\.html$/i, "");
     if (req.method === "GET" && leaf.endsWith(".html") &&
-        ["build","business","english","general","gym","library","life","mentor","now","reps","settings","skills","tools","tracker"].includes(page)) {
+        ["build","business","english","general","gym","library","life","meals","mentor","now","reps","settings","skills","tools","tracker"].includes(page)) {
       u.pathname = u.pathname.slice(0, -leaf.length) + "index.html";
       return env.ASSETS.fetch(new Request(u, req));
     }

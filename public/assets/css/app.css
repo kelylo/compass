@@ -123,3 +123,27 @@ body.calm #stats,body.calm .mapx{display:none}
 .dd{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--gold);color:#02462E;font-weight:700}
 .rr{display:flex;gap:8px;align-items:center;margin-bottom:8px}.rr .in{margin:0;flex:1}.rr .rn{flex:none}.rr .ib{flex:none}
 #rpx .card .btn.sm{margin-top:8px}
+
+/* Mock meal reservations */
+.meal-hero{background:linear-gradient(135deg,#d9eee2,#9ccbb0);color:#06301f}
+.meal-hero small{color:#06301f}
+.meal-demo-badge{display:inline-flex;margin-top:8px;padding:8px 13px;border:1px solid currentColor;border-radius:99px;font-size:.78rem;font-weight:700;letter-spacing:.06em}
+.meal-safety{margin:20px 0}
+.meal-slots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:12px;margin:18px 0}
+.meal-slot{min-width:0;margin:0;padding:16px;border:1px solid var(--ln);border-radius:20px;background:var(--s1)}
+.meal-slot legend{padding:0 6px;font-weight:700}
+.meal-slot .in{margin:4px 0 10px}
+.meal-group h3{margin-top:6px}
+.meal-list{padding-left:20px;margin:8px 0 0}
+.meal-list li{margin:6px 0}
+.meal-confirm{margin:20px 0}
+.meal-record{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.meal-record h3{margin:5px 0}
+.meal-status{display:inline-block;margin-top:6px;padding:4px 10px;border-radius:99px;background:var(--s2);font-size:.75rem;font-weight:700}
+.meal-notifications{padding-left:20px;margin:16px 0 0}
+.meal-notifications li{margin:10px 0}
+.meal-notifications small{display:block;font-weight:400}
+.meal-error{color:#9e2525;font-weight:700}
+#meal-status[data-error=true]{color:#9e2525;font-weight:700}
+#meal-status[data-error=false]{color:var(--mu)}
+@media(max-width:560px){.meal-record{align-items:flex-start;flex-direction:column}.meal-record .btn{width:100%}.meal-demo-badge{border-radius:14px}}

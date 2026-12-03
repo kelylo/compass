@@ -28,12 +28,12 @@ function accountForm(){const form=$("#account-form");if(!form)return;renderAccou
 async function submitAccount(register){const email=$("#account-email").value,password=$("#account-password").value,button=$("#account-submit");setAccountStatus(register?"Creating your account…":"Signing in…");button.disabled=true;try{const user=await api(register?"/api/auth/register":"/api/auth/login",{method:"POST",body:JSON.stringify({email,password})});await connectAccount(user,register);location.reload()}catch(error){setAccountStatus(accountErrorMessage(error,register),true)}finally{button.disabled=false}}
 const pathPage=location.pathname.split("/").pop().replace(/\.html$/i,"");
 const requestedPage=new URLSearchParams(location.search).get("p")||pathPage||"index";
-const PAGE_IDS=["index","now","mentor","life","build","business","english","tracker","reps","tools","library","settings"];
+const PAGE_IDS=["index","now","meals","mentor","life","build","business","english","tracker","reps","tools","library","settings"];
 const TD=new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10),PG=PAGE_IDS.includes(requestedPage)?requestedPage:"index",R=document.documentElement;
 const pageUrl=(p,section)=>{const u=new URL("index.html",location.href);u.searchParams.set("p",p);if(section)u.hash=section;return u.href};
 const ap=()=>{R.dataset.t=g("theme","auto");R.dataset.s=g("size","m");document.body.classList.toggle("calm",g("calm","0")==="1")};ap();
 if(!g("start"))st("start",TD);
-const NAV=[["index","Compass","◎"],["now","Now","▶"],["mentor","Mentor","★"],["life","Zero → One","↗"],["build","Build path","▦"],["business","Business","◆"],["english","English","✎"],["tracker","Tracker","✓"],["reps","Rep Dedications","▣"],["tools","Tools","∑"],["library","Library","❏"],["settings","Settings","⚙"]],TT=Object.fromEntries(NAV.map(n=>[n[0],n[1]]));
+const NAV=[["index","Compass","◎"],["now","Now","▶"],["meals","Meals","▤"],["mentor","Mentor","★"],["life","Zero → One","↗"],["build","Build path","▦"],["business","Business","◆"],["english","English","✎"],["tracker","Tracker","✓"],["reps","Rep Dedications","▣"],["tools","Tools","∑"],["library","Library","❏"],["settings","Settings","⚙"]],TT=Object.fromEntries(NAV.map(n=>[n[0],n[1]]));
 document.title=`${PG=="index"?"Today":TT[PG]} · Blueprint Compass`;
 const LOGO='<svg viewBox="-50 -50 100 100" aria-hidden="true"><circle r="46" fill="#02462E" stroke="#FEC700" stroke-width="4"/><g transform="rotate(35)"><path d="M0-34 8 0H-8Z" fill="#FEC700"/><path d="M0 34 8 0H-8Z" fill="#F3ECCF"/></g><line data-sh x1="0" y1="9" x2="0" y2="-41" stroke="#fff" stroke-width="2.2" stroke-linecap="round" style="transition:transform .3s cubic-bezier(.3,1.7,.5,1)"/><circle r="4" fill="#02462E" stroke="#FEC700" stroke-width="2"/></svg>';
 const strip=s=>s.replace(/<[^>]+>/g,"");
@@ -57,11 +57,11 @@ const link=n=>`<a href="${pageUrl(n[0])}" ${PG==n[0]?'aria-current="page"':""}><
 $("#app").innerHTML=`<div class="scrim" id="sc" hidden></div>
 <aside class="side" id="sd" aria-label="Main menu"><a class="brand" href="${pageUrl("index")}">${LOGO}<span>Blueprint<br>Compass</span></a>
 <div class="cdm"><small style="color:inherit;opacity:.8">Horizon ends ${E(tgt()||"not set")}</small><b id="sm">–</b><div class="prog"><i data-tp></i></div></div>
-<nav><h4>Navigate</h4>${NAV.slice(0,7).map(link).join("")}<h4>Work</h4>${NAV.slice(7,11).map(link).join("")}</nav>
-<div class="sf"><nav>${link(NAV[11])}</nav><a class="me" href="${pageUrl("settings")}"><i id="av"></i><span><b id="nm"></b><small id="ns"></small></span></a><div class="prog"><i id="sp"></i></div><small id="spt"></small></div></aside>
+<nav><h4>Navigate</h4>${NAV.slice(0,7).map(link).join("")}<h4>Work</h4>${NAV.slice(7,12).map(link).join("")}</nav>
+<div class="sf"><nav>${link(NAV[NAV.length-1])}</nav><a class="me" href="${pageUrl("settings")}"><i id="av"></i><span><b id="nm"></b><small id="ns"></small></span></a><div class="prog"><i id="sp"></i></div><small id="spt"></small></div></aside>
 <header class="top"><button class="ib" id="mb" aria-label="Toggle menu" aria-expanded="false">☰</button><div class="tt">${TT[PG]}</div><button class="ib" id="sb" aria-label="Search">⌕</button><button class="ib" id="tm" aria-label="Toggle light or dark mode">◐</button></header>
 <main class="pg" id="mn"></main>
-<nav class="tab" aria-label="Quick navigation">${["index","now","tracker","mentor"].map(p=>`<a href="${pageUrl(p)}" ${PG==p?'aria-current="page"':""}><span>${NAV.find(n=>n[0]==p)[2]}</span>${TT[p]}</a>`).join("")}<button id="tb"><span>☰</span>Menu</button></nav>
+<nav class="tab" aria-label="Quick navigation">${["index","now","meals","tracker"].map(p=>`<a href="${pageUrl(p)}" ${PG==p?'aria-current="page"':""}><span>${NAV.find(n=>n[0]==p)[2]}</span>${TT[p]}</a>`).join("")}<button id="tb"><span>☰</span>Menu</button></nav>
 <div class="pal" id="pl" hidden><div class="pb" role="dialog" aria-label="Search"><input id="pq" placeholder="Search the compass…" autocomplete="off"><div id="pr"></div></div></div>`;
 const mn=$("#mn"),body=document.body,menu=o=>{body.classList.toggle("so",o);$("#sc").hidden=!(o&&innerWidth<1000);$("#mb").setAttribute("aria-expanded",o);if(innerWidth>=1000)st("sc",o?0:1)};
 menu(innerWidth>=1000&&!g("sc",0));
@@ -314,7 +314,7 @@ X1.addEventListener("change",e=>{const t=e.target;if(t.dataset.r){const n=Math.r
 addEventListener("hashchange",()=>{if(PG=="reps"){hs();draw()}});
 draw()}
 /* render + events */
-({index:home,now,mentor,reps,tracker:trk,tools:tl,library:lib,settings}[PG]||generic)();
+({index:home,now,meals:window.renderMealReservations,mentor,reps,tracker:trk,tools:tl,library:lib,settings}[PG]||generic)();
 mn.addEventListener("change",e=>{const t=e.target;if(t.dataset.id){const c=ck();c[t.dataset.id]=t.checked?1:0;st("ck",c);const k=t.dataset.id.split("-").slice(0,2).join("-"),all=$$(`[data-id^="${k}-"]`),bar=$(`[data-pr="${k}"]`);if(bar)bar.style.width=all.filter(x=>x.checked).length/all.length*100+"%";prof()}
 if(t.dataset.d!==undefined){const a=g("day",{});a[TD]=Object.assign(a[TD]||{},{[t.dataset.d]:t.checked?1:0});st("day",a);dayui()}});
 mn.addEventListener("click",e=>{const b=e.target.closest("[data-cp]");if(b){const tx=$("#"+b.dataset.cp).textContent;(navigator.clipboard?navigator.clipboard.writeText(tx):Promise.reject()).then(()=>b.textContent="Copied ✓").catch(()=>{const r=document.createRange();r.selectNode($("#"+b.dataset.cp));getSelection().removeAllRanges();getSelection().addRange(r);b.textContent="Selected: press copy"})}});

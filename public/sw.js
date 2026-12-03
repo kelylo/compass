@@ -1,7 +1,7 @@
-const V = "bc-v11";
-const FILES = ["./", "index.html", "offline.html", "manifest.webmanifest", "assets/css/app.css", "assets/js/data.js", "assets/js/app.js", "assets/icons/c2-192.png", "assets/icons/c2-512.png", "assets/icons/c2-maskable.png", "assets/icons/c2-apple.png"];
+const V = "bc-v12";
+const FILES = ["./", "index.html", "offline.html", "manifest.webmanifest", "assets/css/app.css", "assets/js/data.js", "assets/js/meals.js", "assets/js/app.js", "assets/icons/c2-192.png", "assets/icons/c2-512.png", "assets/icons/c2-maskable.png", "assets/icons/c2-apple.png"];
 const BASE = self.registration.scope;
-const SHELLS = new Set(["build.html","business.html","english.html","general.html","gym.html","index.html","library.html","life.html","mentor.html","now.html","reps.html","settings.html","skills.html","tools.html","tracker.html"]);
+const SHELLS = new Set(["build.html","business.html","english.html","general.html","gym.html","index.html","library.html","life.html","meals.html","mentor.html","now.html","reps.html","settings.html","skills.html","tools.html","tracker.html"]);
 
 // Query-routed pages share one cached HTML shell.
 const key = u => {
