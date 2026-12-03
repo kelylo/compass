@@ -21,6 +21,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test offline meal executor
+        run: python -m unittest discover -s meal_executor/tests -v
       - name: Validate application files
         run: |
           node --check public/assets/js/app.js
