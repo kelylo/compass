@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { loadWorker } from "./load-worker.mjs";
 
-const source = await readFile(new URL("../worker.js", import.meta.url), "utf8");
-const { Store } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+const { Store } = await loadWorker();
+const PEPPER = "test-only-pepper-value-32-bytes-minimum";
 
 class MemoryStorage {
   values = new Map();
@@ -20,6 +20,12 @@ class MemoryStorage {
 
   async delete(key) {
     return this.values.delete(key);
+  }
+
+  async list({ prefix = "" } = {}) {
+    return new Map([...this.values.entries()]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, value]) => [key, structuredClone(value)]));
   }
 
   async transaction(callback) {
@@ -39,87 +45,229 @@ class MemoryStorage {
   }
 }
 
-const makeStore = (env = {}) => new Store({ storage: new MemoryStorage() }, {
-  PASSWORD_PEPPER: "test-only-pepper-value-32-bytes-minimum",
+const makeStore = (env = {}, storage = new MemoryStorage()) => new Store({ storage }, {
+  PASSWORD_PEPPER: PEPPER,
+  COMPASS_OWNER_EMAIL: "owner@example.com",
   ...env,
 });
-const post = (store, path, body, headers = {}) => store.fetch(new Request(`https://compass.test${path}`, {
+const post = (store, path, body, session, ip = "203.0.113.1") => store.fetch(new Request(`https://compass.test${path}`, {
   method: "POST",
-  headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.1", ...headers },
+  headers: {
+    "content-type": "application/json",
+    "cf-connecting-ip": ip,
+    ...(session ? { cookie: `bc_session=${session}` } : {}),
+  },
   body: JSON.stringify(body),
 }));
-const sessionOf = response => response.headers.get("set-cookie").match(/bc_session=([^;]+)/)[1];
-const getSync = (store, session) => store.fetch(new Request("https://compass.test/api/sync", {
-  headers: { cookie: `bc_session=${session}` },
+const get = (store, path, session) => store.fetch(new Request(`https://compass.test${path}`, {
+  headers: session ? { cookie: `bc_session=${session}` } : {},
 }));
+const sessionOf = response => response.headers.get("set-cookie").match(/bc_session=([^;]+)/)[1];
+const encoder = new TextEncoder();
+const toHex = bytes => [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, "0")).join("");
+const digest = async value => toHex(await crypto.subtle.digest("SHA-256", encoder.encode(value)));
+const verifier = async (password, salt, pepper = PEPPER) => {
+  const key = await crypto.subtle.importKey("raw", encoder.encode(pepper), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return toHex(await crypto.subtle.sign("HMAC", key, encoder.encode(`${salt}:${password}`)));
+};
 
-test("accounts keep profile data isolated and reject stale revisions", async () => {
+async function seedAccount(store, email, id, password, data = null) {
+  const salt = id.padEnd(32, "0").slice(0, 32);
+  const account = {
+    id,
+    email,
+    salt,
+    verifier: await verifier(password, salt),
+    createdAt: Date.now(),
+    revision: 3,
+    data,
+  };
+  await store.st.put(`email:${email}`, id);
+  await store.st.put(`account:${id}`, account);
+  return account;
+}
+
+async function loginOwner(store) {
+  await seedAccount(store, "owner@example.com", "owner-account", "a secure owner password");
+  const response = await post(store, "/api/auth/login", {
+    email: "owner@example.com",
+    password: "a secure owner password",
+  });
+  assert.equal(response.status, 200);
+  return sessionOf(response);
+}
+
+async function inviteFriend(store, ownerSession, email, ip = "203.0.113.1") {
+  const response = await post(store, "/api/auth/invites", { email }, ownerSession, ip);
+  assert.equal(response.status, 201);
+  return response.json();
+}
+
+test("public registration is disabled and single-use email-bound invites create friend accounts", async () => {
   const store = makeStore();
-  const alice = await post(store, "/api/auth/register", { email: "Alice@example.com", password: "a secure password" });
-  assert.equal(alice.status, 200);
-  const aliceSession = sessionOf(alice);
-  const profile = await getSync(store, aliceSession);
-  const initial = await profile.json();
-  assert.equal(initial.data, null);
+  const ownerSession = await loginOwner(store);
 
-  const writes = await Promise.all(["Build a portfolio", "Overwrite"].map(goal => store.fetch(new Request("https://compass.test/api/sync", {
-    method: "PUT",
-    headers: { cookie: `bc_session=${aliceSession}`, "content-type": "application/json" },
-    body: JSON.stringify({ rev: initial.rev, data: { goal } }),
-  }))));
-  assert.deepEqual(writes.map(r => r.status).sort(), [200, 409]);
-  const aliceProfile = await (await getSync(store, aliceSession)).json();
-  assert.equal(aliceProfile.rev, 1);
-  assert.ok(["Build a portfolio", "Overwrite"].includes(aliceProfile.data.goal));
+  const noInvite = await post(store, "/api/auth/register", {
+    email: "friend@example.com",
+    password: "a secure friend password",
+  });
+  assert.equal(noInvite.status, 403);
 
-  const bob = await post(store, "/api/auth/register", { email: "bob@example.com", password: "another secure password" });
-  assert.equal(bob.status, 200);
-  const bobProfile = await (await getSync(store, sessionOf(bob))).json();
-  assert.equal(bobProfile.data, null);
-});
-
-test("registration enforces password length and login checks the password", async () => {
-  const store = makeStore();
-  const weak = await post(store, "/api/auth/register", { email: "user@example.com", password: "short" });
-  assert.equal(weak.status, 400);
-
-  const created = await post(store, "/api/auth/register", { email: "user@example.com", password: "a secure password" });
+  const invite = await inviteFriend(store, ownerSession, "Friend@example.com");
+  const created = await post(store, "/api/auth/register", {
+    email: "friend@example.com",
+    password: "a secure friend password",
+    inviteCode: invite.code,
+  });
   assert.equal(created.status, 200);
-  const duplicate = await post(store, "/api/auth/register", { email: "USER@example.com", password: "another secure password" });
-  assert.equal(duplicate.status, 409);
+  const friendSession = sessionOf(created);
+  assert.equal((await (await get(store, "/api/auth/me", friendSession)).json()).role, "friend");
 
-  const wrongPassword = await post(store, "/api/auth/login", { email: "user@example.com", password: "wrong password" });
-  assert.equal(wrongPassword.status, 401);
-  const login = await post(store, "/api/auth/login", { email: "USER@example.com", password: "a secure password" });
-  assert.equal(login.status, 200);
-  assert.equal(sessionOf(login).length, 64);
+  const replay = await post(store, "/api/auth/register", {
+    email: "friend@example.com",
+    password: "a secure friend password",
+    inviteCode: invite.code,
+  }, undefined, "203.0.113.2");
+  assert.equal(replay.status, 403);
+  const mismatch = await post(store, "/api/auth/register", {
+    email: "other@example.com",
+    password: "a secure other password",
+    inviteCode: invite.code,
+  }, undefined, "203.0.113.3");
+  assert.equal(mismatch.status, 403);
 });
 
-test("account authentication fails closed without a sufficiently long pepper", async () => {
-  const store = new Store({ storage: new MemoryStorage() }, { PASSWORD_PEPPER: "too-short" });
-  const response = await post(store, "/api/auth/register", { email: "user@example.com", password: "a secure password" });
+test("owner invitations reserve no more than five friend slots", async () => {
+  const store = makeStore();
+  const ownerSession = await loginOwner(store);
+  for (let index = 1; index <= 5; index++) {
+    const response = await post(store, "/api/auth/invites", {
+      email: `friend${index}@example.com`,
+    }, ownerSession);
+    assert.equal(response.status, 201);
+  }
+  const sixth = await post(store, "/api/auth/invites", {
+    email: "friend6@example.com",
+  }, ownerSession);
+  assert.equal(sixth.status, 409);
+
+  const summary = await (await get(store, "/api/auth/invites", ownerSession)).json();
+  assert.equal(summary.friendLimit, 5);
+  assert.equal(summary.pendingInvites.length, 5);
+});
+
+test("an existing account can join with an owner invite without losing profile or session records", async () => {
+  const store = makeStore();
+  const ownerSession = await loginOwner(store);
+  const legacyData = { goals: [{ title: "Keep my account data" }] };
+  const legacy = await seedAccount(store, "legacy@example.com", "legacy-account", "a secure legacy password", legacyData);
+  const token = "c".repeat(64);
+  await store.st.put(`session:${await digest(token)}`, { id: legacy.id, expires: Date.now() + 86400000 });
+
+  const blocked = await get(store, "/api/auth/me", token);
+  assert.equal(blocked.status, 401);
+  assert.ok(await store.st.get("account:legacy-account"));
+  assert.ok(await store.st.get(`session:${await digest(token)}`));
+
+  const invite = await inviteFriend(store, ownerSession, legacy.email);
+  const joined = await post(store, "/api/auth/login", {
+    email: legacy.email,
+    password: "a secure legacy password",
+    inviteCode: invite.code,
+  });
+  assert.equal(joined.status, 200);
+  assert.deepEqual((await store.st.get("account:legacy-account")).data, legacyData);
+  assert.equal((await (await get(store, "/api/auth/me", sessionOf(joined))).json()).role, "friend");
+});
+
+test("friend and owner profile data remain isolated", async () => {
+  const store = makeStore();
+  const ownerSession = await loginOwner(store);
+  const invite = await inviteFriend(store, ownerSession, "friend@example.com");
+  const friendResponse = await post(store, "/api/auth/register", {
+    email: "friend@example.com",
+    password: "a secure friend password",
+    inviteCode: invite.code,
+  });
+  const friendSession = sessionOf(friendResponse);
+
+  const save = async (session, data) => {
+    const current = await (await get(store, "/api/sync", session)).json();
+    return store.fetch(new Request("https://compass.test/api/sync", {
+      method: "PUT",
+      headers: { cookie: `bc_session=${session}`, "content-type": "application/json" },
+      body: JSON.stringify({ rev: current.rev, data }),
+    }));
+  };
+  assert.equal((await save(ownerSession, { goal: "Owner goal" })).status, 200);
+  assert.equal((await save(friendSession, { goal: "Friend goal" })).status, 200);
+
+  assert.equal((await (await get(store, "/api/sync", ownerSession)).json()).data.goal, "Owner goal");
+  assert.equal((await (await get(store, "/api/sync", friendSession)).json()).data.goal, "Friend goal");
+});
+
+test("password policy, login verification, and missing pepper behavior preserve existing sessions", async () => {
+  const store = makeStore();
+  const ownerSession = await loginOwner(store);
+  const ownerBefore = await store.st.get("account:owner-account");
+  const shortPassword = await post(store, "/api/auth/register", {
+    email: "short@example.com",
+    password: "short",
+    inviteCode: "a".repeat(32),
+  });
+  assert.equal(shortPassword.status, 400);
+
+  const wrongPassword = await post(store, "/api/auth/login", {
+    email: "owner@example.com",
+    password: "wrong password",
+  });
+  assert.equal(wrongPassword.status, 401);
+
+  store.env.PASSWORD_PEPPER = "too-short";
+  assert.equal((await get(store, "/api/auth/me", ownerSession)).status, 200);
+  const blockedLogin = await post(store, "/api/auth/login", {
+    email: "owner@example.com",
+    password: "a secure owner password",
+  });
+  assert.equal(blockedLogin.status, 503);
+  assert.deepEqual(await store.st.get("account:owner-account"), ownerBefore);
+});
+
+test("private account setup fails closed without a valid pepper or owner email", async () => {
+  const badPepper = makeStore({ PASSWORD_PEPPER: "too-short" });
+  const response = await post(badPepper, "/api/auth/register", {
+    email: "user@example.com",
+    password: "a secure password",
+  });
   assert.equal(response.status, 503);
   assert.match((await response.json()).error, /PASSWORD_PEPPER/);
+
+  const noOwner = makeStore({ COMPASS_OWNER_EMAIL: "" });
+  const unavailable = await post(noOwner, "/api/auth/register", {
+    email: "user@example.com",
+    password: "a secure password",
+  });
+  assert.equal(unavailable.status, 503);
+  assert.match((await unavailable.json()).error, /COMPASS_OWNER_EMAIL/);
 });
 
-test("Gemini requires a signed-in account and a configured secret", async () => {
+test("Gemini requires an approved signed-in account and a configured secret", async () => {
   const store = makeStore();
-  const body = { task: "today", prompt: "Help me choose one study action." };
-  const guestResponse = await post(store, "/api/gemini", body);
+  const ownerSession = await loginOwner(store);
+  const guestResponse = await post(store, "/api/gemini", { task: "today", prompt: "Choose one action." });
   assert.equal(guestResponse.status, 401);
 
-  const registered = await post(store, "/api/auth/register", { email: "gemini@example.com", password: "a secure password" });
-  const signedInResponse = await store.fetch(new Request("https://compass.test/api/gemini", {
+  const response = await store.fetch(new Request("https://compass.test/api/gemini", {
     method: "POST",
-    headers: { "content-type": "application/json", cookie: `bc_session=${sessionOf(registered)}` },
-    body: JSON.stringify(body),
+    headers: { "content-type": "application/json", cookie: `bc_session=${ownerSession}` },
+    body: JSON.stringify({ task: "today", prompt: "Choose one action." }),
   }));
-  assert.equal(signedInResponse.status, 503);
+  assert.equal(response.status, 503);
 });
 
 test("Gemini requests use the Worker secret and return only generated text", async () => {
   const store = makeStore({ GEMINI_API_KEY: "test-gemini-key" });
-  const registered = await post(store, "/api/auth/register", { email: "assistant@example.com", password: "a secure password" });
+  const ownerSession = await loginOwner(store);
   const originalFetch = globalThis.fetch;
   let upstreamRequest;
   globalThis.fetch = async (url, options) => {
@@ -131,8 +279,12 @@ test("Gemini requests use the Worker secret and return only generated text", asy
   try {
     const response = await store.fetch(new Request("https://compass.test/api/gemini", {
       method: "POST",
-      headers: { "content-type": "application/json", cookie: `bc_session=${sessionOf(registered)}`, "cf-connecting-ip": "203.0.113.8" },
-      body: JSON.stringify({ task: "today", prompt: "Help me pick one action.", context: '{"goal":"Build a civil engineering portfolio"}' }),
+      headers: { "content-type": "application/json", cookie: `bc_session=${ownerSession}`, "cf-connecting-ip": "203.0.113.8" },
+      body: JSON.stringify({
+        task: "today",
+        prompt: "Help me pick one action.",
+        context: '{"goal":"Build a civil engineering portfolio"}',
+      }),
     }));
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { text: "Start with one 20-minute Revit practice task." });

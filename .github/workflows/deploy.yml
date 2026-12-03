@@ -30,9 +30,11 @@ jobs:
       - name: Validate application files
         run: |
           node --check public/assets/js/app.js
+          node --check public/assets/js/meals.js
           node --check public/assets/js/data.js
           node --check public/sw.js
           node --input-type=module --check < worker.js
+          node --input-type=module --check < meal_automation.js
           node -e "JSON.parse(require('fs').readFileSync('public/manifest.webmanifest', 'utf8'))"
           node --test test/*.test.mjs
       - name: Deploy Worker and PWA assets

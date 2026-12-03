@@ -1,5 +1,20 @@
 // Blueprint Compass: per-account authentication and profile sync.
 
+import {
+  MEALS,
+  RESTAURANTS,
+  addLocalCalendarDays,
+  createMealState,
+  getDashboardSlots,
+  localDateAt,
+  localTimeAt,
+  nextScheduledRunAt,
+  runAutomationCycle,
+  validateDate,
+  validateOverrides,
+  validateRoutine,
+} from "./meal_automation.js";
+
 const J = (o, s = 200, headers = {}) => new Response(JSON.stringify(o), {
   status: s,
   headers: { "content-type": "application/json", "cache-control": "no-store", ...headers },
@@ -27,28 +42,19 @@ const same = (a, b) => {
   for (let i = 0; i < Math.max(x.length, y.length); i++) r |= (x[i] || 0) ^ (y[i] || 0);
   return r === 0;
 };
+const PRIVATE_ACCESS_KEY = "private:access";
+const MEAL_KEY_PREFIX = "account-meals:";
+const INVITE_LIFETIME = 7 * DAY;
+const MAX_FRIENDS = 5;
+const normalizeEmail = value => typeof value === "string" ? value.trim().toLowerCase() : "";
+const validEmail = value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length <= 254;
+const emptyPrivateAccess = () => ({ friends: {}, invites: {} });
 
 const readJson = async req => {
   try { return await req.json(); } catch { return null; }
 };
-const MOCK_MEAL_MENUS = [
-  { id: "mock-menu-breakfast", name: "Breakfast · sample menu" },
-  { id: "mock-menu-lunch", name: "Lunch · sample menu" },
-  { id: "mock-menu-dinner", name: "Dinner · sample menu" },
-];
-const MOCK_MEAL_DEPOTS = [
-  { id: "mock-depot-central", name: "Sample Restaurant · Central" },
-  { id: "mock-depot-campus", name: "Sample Restaurant · Campus" },
-];
-const mockMealSessionId = value => typeof value === "string" && /^[a-f0-9]{32}$/.test(value) ? value : "";
-const mockMealState = () => ({ plans: [], reservations: [], locks: [], notifications: [] });
-const mockMealSlotKey = slot => JSON.stringify([slot.serviceDate, slot.menuTypeId, slot.depotId]);
-const mockMealCanonicalPlan = plan => JSON.stringify({
-  planId: plan.id,
-  planVersion: plan.version,
-  expiresAt: plan.expiresAt,
-  slots: [...plan.slots].sort((a, b) => mockMealSlotKey(a).localeCompare(mockMealSlotKey(b))),
-});
+const accountMealKey = accountId => MEAL_KEY_PREFIX + accountId;
+const mockMealMenus = MEALS.map(meal => ({ id: meal.id, key: meal.key, name: meal.name, startTime: meal.startTime }));
 const mockMealNotification = (state, eventKey, type, message, now) => {
   const existing = state.notifications.find(event => event.eventKey === eventKey);
   if (existing) return existing;
@@ -70,17 +76,35 @@ export class Store {
   constructor(state, env) { this.st = state.storage; this.env = env; }
   async fetch(req) {
     const { pathname } = new URL(req.url);
+    if (pathname === "/api/internal/meals/run" && req.method === "POST") return this.runScheduledMeals(req);
     if (pathname === "/api/auth/register" && req.method === "POST") return this.register(req);
     if (pathname === "/api/auth/login" && req.method === "POST") return this.login(req);
     if (pathname === "/api/auth/logout" && req.method === "POST") return this.logout(req);
+    if (pathname === "/api/auth/invites") return this.invites(req);
     if (pathname === "/api/auth/me" && req.method === "GET") {
       const user = await this.userFor(req);
-      return user ? J({ id: user.id, email: user.email }) : J({ error: "unauthorized" }, 401);
+      return user
+        ? J({ id: user.id, email: user.email, role: user.role, privateAccessReady: user.role !== "setup_pending" })
+        : J({ error: "This account is not part of private Compass. Ask the owner for a single-use invite." }, 401);
     }
-    if (pathname.startsWith("/api/mock-meals/")) return this.mockMeals(req, new URL(req.url));
+    if (pathname.startsWith("/api/mock-meals/")) return J({ error: "The anonymous meal simulator is retired. Sign in to use private meal automation." }, 410);
+    if (pathname.startsWith("/api/meals/")) return this.meals(req, new URL(req.url));
     if (pathname === "/api/sync") return this.sync(req);
     if (pathname === "/api/gemini" && req.method === "POST") return this.gemini(req);
     return J({ error: "not found" }, 404);
+  }
+
+  ownerEmail() {
+    const email = normalizeEmail(this.env.COMPASS_OWNER_EMAIL);
+    return validEmail(email) ? email : "";
+  }
+
+  async roleFor(account, access) {
+    const ownerEmail = this.ownerEmail();
+    if (!ownerEmail) return "setup_pending";
+    if (account.email === ownerEmail) return "owner";
+    const friends = access?.friends || (await this.st.get(PRIVATE_ACCESS_KEY))?.friends || {};
+    return friends[account.email]?.id === account.id ? "friend" : null;
   }
 
   async rateLimited(req, action) {
@@ -95,30 +119,42 @@ export class Store {
 
   async register(req) {
     if (!this.env.PASSWORD_PEPPER || this.env.PASSWORD_PEPPER.length < 32) return J({ error: "Account access is unavailable until the Worker PASSWORD_PEPPER secret is configured (at least 32 characters)." }, 503);
+    if (!this.ownerEmail()) return J({ error: "Private account setup is incomplete. Ask the app owner to configure COMPASS_OWNER_EMAIL in Cloudflare." }, 503);
     if (await this.rateLimited(req, "register")) return J({ error: "too many attempts; try again later" }, 429);
     const body = await readJson(req);
-    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    const email = normalizeEmail(body?.email);
     const password = typeof body?.password === "string" ? body.password : "";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return J({ error: "Enter a valid email address." }, 400);
+    const inviteCode = typeof body?.inviteCode === "string" ? body.inviteCode.trim().toLowerCase() : "";
+    if (!validEmail(email)) return J({ error: "Enter a valid email address." }, 400);
     if (password.length < 10 || password.length > 128) return J({ error: "Use a password between 10 and 128 characters." }, 400);
+    if (!inviteCode || !/^[a-f0-9]{32}$/.test(inviteCode)) return J({ error: "New accounts require a valid owner-issued invite code." }, 403);
 
     const id = randomHex(16), salt = randomHex(16), verifier = await passwordVerifier(password, salt, this.env.PASSWORD_PEPPER), now = Date.now();
+    const inviteKey = await sha256(inviteCode);
     const created = await this.st.transaction(async txn => {
       if (await txn.get("email:" + email)) return false;
+      const access = await txn.get(PRIVATE_ACCESS_KEY) || emptyPrivateAccess();
+      const invite = access.invites[inviteKey];
+      if (!invite || invite.email !== email || invite.expiresAt <= now ||
+          Object.keys(access.friends).length >= MAX_FRIENDS) return false;
       await txn.put("email:" + email, id);
       await txn.put("account:" + id, { id, email, salt, verifier, createdAt: now, revision: 0, data: null });
-      return true;
+      access.friends[email] = { id, joinedAt: now };
+      delete access.invites[inviteKey];
+      await txn.put(PRIVATE_ACCESS_KEY, access);
+      return { id };
     });
-    if (!created) return J({ error: "An account with that email already exists. Sign in instead." }, 409);
-    return this.createSession(id);
+    if (!created) return J({ error: "This invite is invalid, expired, already used, or no friend slots remain." }, 403);
+    return this.createSession(created.id);
   }
 
   async login(req) {
     if (!this.env.PASSWORD_PEPPER || this.env.PASSWORD_PEPPER.length < 32) return J({ error: "Account access is unavailable until the Worker PASSWORD_PEPPER secret is configured (at least 32 characters)." }, 503);
     const body = await readJson(req);
-    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    const email = normalizeEmail(body?.email);
     const password = typeof body?.password === "string" ? body.password : "";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || password.length > 128) {
+    const inviteCode = typeof body?.inviteCode === "string" ? body.inviteCode.trim().toLowerCase() : "";
+    if (!validEmail(email) || password.length > 128) {
       return J({ error: "Email or password is incorrect." }, 401);
     }
     if (await this.rateLimited(req, "login")) return J({ error: "Too many sign-in attempts. Try again later." }, 429);
@@ -128,14 +164,80 @@ export class Store {
     const salt = account ? account.salt : "00000000000000000000000000000000";
     const candidate = await passwordVerifier(password, salt, this.env.PASSWORD_PEPPER);
     if (!account || !same(candidate, account.verifier)) return J({ error: "Email or password is incorrect." }, 401);
+    const role = await this.roleFor(account);
+    if (role === null) {
+      if (!inviteCode || !await this.acceptInvite(account, inviteCode)) {
+        return J({ error: "This account is not part of private Compass. Ask the owner for a single-use invite." }, 403);
+      }
+    }
     return this.createSession(account.id);
+  }
+
+  async acceptInvite(account, inviteCode) {
+    if (!this.ownerEmail() || !/^[a-f0-9]{32}$/.test(inviteCode)) return false;
+    const inviteKey = await sha256(inviteCode), now = Date.now();
+    return this.st.transaction(async txn => {
+      const access = await txn.get(PRIVATE_ACCESS_KEY) || emptyPrivateAccess();
+      const invite = access.invites[inviteKey];
+      if (!invite || invite.email !== account.email || invite.expiresAt <= now) return false;
+      const existing = access.friends[account.email];
+      if (existing && existing.id !== account.id) return false;
+      if (!existing && Object.keys(access.friends).length >= MAX_FRIENDS) return false;
+      access.friends[account.email] = existing || { id: account.id, joinedAt: now };
+      delete access.invites[inviteKey];
+      await txn.put(PRIVATE_ACCESS_KEY, access);
+      return true;
+    });
+  }
+
+  async invites(req) {
+    const user = await this.userFor(req);
+    if (!user || user.role !== "owner") return J({ error: "Only the configured Compass owner can manage invites." }, 403);
+    if (req.method === "GET") {
+      const access = await this.st.get(PRIVATE_ACCESS_KEY) || emptyPrivateAccess();
+      const now = Date.now();
+      const pending = Object.values(access.invites).filter(invite => invite.expiresAt > now);
+      return J({
+        friends: Object.keys(access.friends),
+        friendCount: Object.keys(access.friends).length,
+        friendLimit: MAX_FRIENDS,
+        pendingInvites: pending.map(({ email, expiresAt }) => ({ email, expiresAt })),
+      });
+    }
+    if (req.method !== "POST") return J({ error: "method not allowed" }, 405);
+    const body = await readJson(req);
+    const email = normalizeEmail(body?.email);
+    if (!validEmail(email) || email === this.ownerEmail()) return J({ error: "Enter a valid friend email address." }, 400);
+    const code = randomHex(16), inviteKey = await sha256(code), now = Date.now();
+    const result = await this.st.transaction(async txn => {
+      const access = await txn.get(PRIVATE_ACCESS_KEY) || emptyPrivateAccess();
+      for (const [key, invite] of Object.entries(access.invites)) {
+        if (invite.expiresAt <= now) delete access.invites[key];
+      }
+      if (access.friends[email]) return { error: "This account is already an invited friend." };
+      if (Object.values(access.invites).some(invite => invite.email === email)) return { error: "An active invite already exists for this email." };
+      if (Object.keys(access.friends).length + Object.keys(access.invites).length >= MAX_FRIENDS) {
+        return { error: "The five friend slots are already used or reserved." };
+      }
+      access.invites[inviteKey] = {
+        email,
+        createdAt: now,
+        expiresAt: now + INVITE_LIFETIME,
+      };
+      await txn.put(PRIVATE_ACCESS_KEY, access);
+      return { ok: true };
+    });
+    return result.error
+      ? J({ error: result.error }, 409)
+      : J({ code, email, expiresAt: new Date(now + INVITE_LIFETIME).toISOString() }, 201);
   }
 
   async createSession(id) {
     const token = randomHex(32), expires = Date.now() + SESSION_DAYS * DAY;
     await this.st.put("session:" + await sha256(token), { id, expires });
     const account = await this.st.get("account:" + id);
-    return J({ id: account.id, email: account.email }, 200, { "set-cookie": sessionCookie(token) });
+    const role = await this.roleFor(account);
+    return J({ id: account.id, email: account.email, role }, 200, { "set-cookie": sessionCookie(token) });
   }
 
   async userFor(req) {
@@ -145,10 +247,26 @@ export class Store {
     if (!session) return null;
     if (session.expires <= Date.now()) {
       await this.st.delete(key);
+      const account = await this.st.get("account:" + session.id);
+      if (account) {
+        const stateKey = accountMealKey(account.id);
+        const mealState = await this.st.get(stateKey) || createMealState();
+        mockMealNotification(
+          mealState,
+          `auth.expired:${session.id}:${session.expires}`,
+          "auth.expired",
+          "Your Compass session expired. Sign in again to continue; no real Telegram message was sent.",
+          Date.now(),
+        );
+        await this.st.put(stateKey, mealState);
+      }
       return null;
     }
     const account = await this.st.get("account:" + session.id);
-    return account ? { ...account, sessionKey: key } : null;
+    if (!account) return null;
+    const role = await this.roleFor(account);
+    if (role === null) return null;
+    return { ...account, role, sessionKey: key };
   }
 
   async logout(req) {
@@ -157,186 +275,181 @@ export class Store {
     return J({ ok: true }, 200, { "set-cookie": expiredCookie });
   }
 
-  async mockMeals(req, url) {
+  async mealUser(req) {
+    const user = await this.userFor(req);
+    if (!user) return { response: J({ error: "Sign in with an owner-approved Compass account to manage meals." }, 401) };
+    if (user.role === "setup_pending") {
+      return { response: J({ error: "Private meal access is disabled until the owner configures COMPASS_OWNER_EMAIL in Cloudflare." }, 503) };
+    }
+    return { user };
+  }
+
+  mealTimeZone() {
+    return this.env.MEALS_TIME_ZONE || "Africa/Algiers";
+  }
+
+  mealRunTime() {
+    return this.env.MEALS_RUN_TIME || "07:00";
+  }
+
+  async meals(req, url) {
+    const auth = await this.mealUser(req);
+    if (auth.response) return auth.response;
+    const user = auth.user;
     const path = url.pathname;
-    if (path === "/api/mock-meals/catalog" && req.method === "GET") {
-      return J({ mode: "mock", menus: MOCK_MEAL_MENUS, restaurants: MOCK_MEAL_DEPOTS });
+    const stateKey = accountMealKey(user.id);
+
+    if (path === "/api/meals/catalog" && req.method === "GET") {
+      return J({
+        mode: "MOCK",
+        timeZone: this.mealTimeZone(),
+        runTime: this.mealRunTime(),
+        meals: mockMealMenus,
+        restaurants: RESTAURANTS,
+      });
     }
-
-    if (Number(req.headers.get("content-length") || 0) > 20000) return J({ error: "Mock request is too large." }, 413);
-    const body = req.method === "GET" ? null : await readJson(req);
-    if (req.method !== "GET" && (!body || typeof body !== "object" || Array.isArray(body))) return J({ error: "Invalid mock request." }, 400);
-    const sessionId = mockMealSessionId(req.method === "GET" ? url.searchParams.get("sessionId") : body.sessionId);
-    if (!sessionId) return J({ error: "A valid local mock session is required." }, 400);
-    const storageKey = "mock-meals:" + await sha256(sessionId);
-
-    if (path === "/api/mock-meals/state" && req.method === "GET") {
-      return J(await this.st.get(storageKey) || mockMealState());
-    }
-
-    if (path === "/api/mock-meals/plans" && req.method === "POST") {
-      const inputSlots = body.slots;
-      if (!Array.isArray(inputSlots) || inputSlots.length < 1 || inputSlots.length > 30) {
-        return J({ error: "Choose between 1 and 30 meal slots." }, 400);
-      }
-      const menus = new Set(MOCK_MEAL_MENUS.map(item => item.id));
-      const depots = new Set(MOCK_MEAL_DEPOTS.map(item => item.id));
-      const slots = [];
-      for (const item of inputSlots) {
-        if (!item || typeof item !== "object" || Array.isArray(item)) return J({ error: "A mock slot is invalid." }, 400);
-        const { serviceDate, menuTypeId, depotId } = item;
-        const parsedDate = typeof serviceDate === "string" ? new Date(serviceDate + "T00:00:00.000Z") : null;
-        if (!parsedDate || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== serviceDate ||
-            parsedDate.toISOString().slice(0, 10) < new Date().toISOString().slice(0, 10)) {
-          return J({ error: "Choose a valid date today or later for this mock." }, 400);
-        }
-        if (!menus.has(menuTypeId) || !depots.has(depotId)) return J({ error: "Choose a sample meal and restaurant from the catalog." }, 400);
-        slots.push({ serviceDate, menuTypeId, depotId });
-      }
-      if (new Set(slots.map(mockMealSlotKey)).size !== slots.length) return J({ error: "This preview contains the same meal slot more than once." }, 409);
-
+    if (path === "/api/meals/dashboard" && req.method === "GET") {
+      const state = await this.st.get(stateKey) || createMealState();
       const now = Date.now();
-      const plan = {
-        id: randomHex(12),
-        version: 1,
-        slots,
-        status: "AWAITING_CONFIRMATION",
-        createdAt: new Date(now).toISOString(),
-        expiresAt: new Date(now + 15 * 60 * 1000).toISOString(),
-      };
-      plan.hash = await sha256(mockMealCanonicalPlan(plan));
-      const result = await this.st.transaction(async txn => {
-        const state = await txn.get(storageKey) || mockMealState();
-        const duplicate = slots.find(slot =>
-          state.reservations.some(item => item.status === "BOOKED_VERIFIED" && mockMealSlotKey(item) === mockMealSlotKey(slot)) ||
-          state.locks.some(lock => ["SUBMITTING", "UNCERTAIN", "BOOKED_VERIFIED"].includes(lock.status) && lock.slotKey === mockMealSlotKey(slot))
-        );
-        if (duplicate) return { error: "A selected sample slot already has a reservation or active lock." };
-        state.plans.unshift(plan);
-        state.plans = state.plans.slice(0, 100);
-        await txn.put(storageKey, state);
-        return { plan };
+      const timeZone = this.mealTimeZone();
+      const today = localDateAt(now, timeZone);
+      const dates = [today, addLocalCalendarDays(today, 1), addLocalCalendarDays(today, 2)];
+      const slots = getDashboardSlots(state, now, timeZone);
+      return J({
+        mode: "MOCK",
+        timeZone,
+        runTime: this.mealRunTime(),
+        nextScheduledRunAt: new Date(nextScheduledRunAt(now, this.mealRunTime(), timeZone)).toISOString(),
+        lastSyncAt: state.lastSyncAt,
+        lastScheduledRunAt: state.lastScheduledRunAt,
+        routine: state.routine,
+        overrides: state.overrides,
+        days: dates.map(date => ({ date, slots: slots.filter(slot => slot.serviceDate === date) })),
+        attemptHistory: state.attemptHistory.slice(-100),
+        reservations: state.reservations.slice(0, 100),
+        notifications: state.notifications,
+        friendRole: user.role,
       });
-      return result.error ? J({ error: result.error }, 409) : J(result, 201);
     }
-
-    const confirmMatch = path.match(/^\/api\/mock-meals\/plans\/([a-f0-9]{24})\/confirm$/);
-    if (confirmMatch && req.method === "POST") {
-      if (body.explicit !== true) return J({ error: "Explicit mock confirmation is required." }, 400);
-      const now = new Date().toISOString();
-      const result = await this.st.transaction(async txn => {
-        const state = await txn.get(storageKey) || mockMealState();
-        const plan = state.plans.find(item => item.id === confirmMatch[1]);
-        if (!plan) return { status: 404, error: "Mock preview not found." };
-        if (plan.status !== "AWAITING_CONFIRMATION") return { status: 409, error: "This mock preview has already been used." };
-        if (Date.parse(plan.expiresAt) <= Date.now()) {
-          plan.status = "EXPIRED";
-          await txn.put(storageKey, state);
-          return { status: 410, error: "This mock preview expired. Create a new preview." };
-        }
-        if (body.planHash !== plan.hash || await sha256(mockMealCanonicalPlan(plan)) !== plan.hash) {
-          plan.status = "STALE";
-          await txn.put(storageKey, state);
-          return { status: 409, error: "The mock preview changed. Create a new preview." };
-        }
-        const duplicate = plan.slots.find(slot =>
-          state.reservations.some(item => item.status === "BOOKED_VERIFIED" && mockMealSlotKey(item) === mockMealSlotKey(slot)) ||
-          state.locks.some(lock => ["SUBMITTING", "UNCERTAIN", "BOOKED_VERIFIED"].includes(lock.status) && lock.slotKey === mockMealSlotKey(slot))
-        );
-        if (duplicate) {
-          plan.status = "STALE";
-          await txn.put(storageKey, state);
-          return { status: 409, error: "A selected sample slot already has a reservation or active lock." };
-        }
-
-        plan.status = "SUBMITTING";
-        plan.lifecycle = [{ status: "SUBMITTING", at: now }];
-        for (const slot of plan.slots) {
-          state.locks.push({
-            slotKey: mockMealSlotKey(slot),
-            planId: plan.id,
-            status: "SUBMITTING",
-            updatedAt: now,
-          });
-        }
-        plan.lifecycle.push({ status: "LOCKS_WRITTEN", at: now });
-        plan.lifecycle.push({ status: "MOCK_SUBMISSION", at: now });
-        for (const slot of plan.slots) {
-          const reservation = {
-            id: randomHex(12),
-            ...slot,
-            planId: plan.id,
-            status: "BOOKED_VERIFIED",
-            createdAt: now,
-            updatedAt: now,
-          };
-          state.reservations.unshift(reservation);
-          const lock = state.locks.find(item => item.slotKey === mockMealSlotKey(slot) && item.planId === plan.id);
-          lock.status = "BOOKED_VERIFIED";
-          lock.updatedAt = now;
-        }
-        plan.status = "CONFIRMED";
-        plan.lifecycle.push({ status: "BOOKED_VERIFIED", at: now });
+    if (path === "/api/meals/routine" && req.method === "PUT") {
+      const body = await readJson(req);
+      const validation = validateRoutine(body?.routine);
+      if (!validation.ok) return J({ error: validation.error }, 400);
+      const updatedAt = new Date().toISOString();
+      await this.st.transaction(async txn => {
+        const state = await txn.get(stateKey) || createMealState();
+        state.routine = validation.routine;
+        state.routineUpdatedAt = updatedAt;
+        await txn.put(stateKey, state);
+      });
+      return J({ ok: true, updatedAt });
+    }
+    if (path === "/api/meals/overrides" && req.method === "PUT") {
+      const body = await readJson(req);
+      const date = body?.date;
+      if (!validateDate(date) || date < localDateAt(Date.now(), this.mealTimeZone())) {
+        return J({ error: "Choose today or a future date for an override." }, 400);
+      }
+      const validation = validateOverrides(body?.overrides);
+      if (!validation.ok) return J({ error: validation.error }, 400);
+      await this.st.transaction(async txn => {
+        const state = await txn.get(stateKey) || createMealState();
+        if (Object.keys(validation.overrides).length) state.overrides[date] = validation.overrides;
+        else delete state.overrides[date];
+        state.overridesUpdatedAt = new Date().toISOString();
+        await txn.put(stateKey, state);
+      });
+      return J({ ok: true, date });
+    }
+    if (path === "/api/meals/overrides" && req.method === "DELETE") {
+      const date = url.searchParams.get("date");
+      if (!validateDate(date)) return J({ error: "Choose a valid override date." }, 400);
+      await this.st.transaction(async txn => {
+        const state = await txn.get(stateKey) || createMealState();
+        delete state.overrides[date];
+        state.overridesUpdatedAt = new Date().toISOString();
+        await txn.put(stateKey, state);
+      });
+      return J({ ok: true, date });
+    }
+    if (path === "/api/meals/notifications/test" && req.method === "POST") {
+      const now = Date.now();
+      const event = await this.st.transaction(async txn => {
+        const state = await txn.get(stateKey) || createMealState();
         const notification = mockMealNotification(
           state,
-          "reservation.confirmed:" + plan.id,
-          "reservation.confirmed",
-          `${plan.slots.length} sample meal reservation${plan.slots.length === 1 ? "" : "s"} confirmed in the mock.`,
-          now,
-        );
-        await txn.put(storageKey, state);
-        return { status: 200, plan, reservations: state.reservations, notification };
-      });
-      const { status = 200, ...payload } = result;
-      return J(payload, status);
-    }
-
-    const cancelMatch = path.match(/^\/api\/mock-meals\/reservations\/([a-f0-9]{24})\/cancel$/);
-    if (cancelMatch && req.method === "POST") {
-      const now = new Date().toISOString();
-      const result = await this.st.transaction(async txn => {
-        const state = await txn.get(storageKey) || mockMealState();
-        const reservation = state.reservations.find(item => item.id === cancelMatch[1]);
-        if (!reservation || reservation.status !== "BOOKED_VERIFIED") return { status: 404, error: "Upcoming mock reservation not found." };
-        reservation.status = "CANCELLED";
-        reservation.updatedAt = now;
-        const lock = state.locks.find(item => item.planId === reservation.planId && item.slotKey === mockMealSlotKey(reservation));
-        if (lock) {
-          lock.status = "CANCELLED";
-          lock.updatedAt = now;
-        }
-        const notification = mockMealNotification(
-          state,
-          "reservation.cancelled:" + reservation.id,
-          "reservation.cancelled",
-          "A sample meal reservation was cancelled in the mock.",
-          now,
-        );
-        await txn.put(storageKey, state);
-        return { status: 200, reservation, notification };
-      });
-      const { status = 200, ...payload } = result;
-      return J(payload, status);
-    }
-
-    if (path === "/api/mock-meals/telegram/test" && req.method === "POST") {
-      const now = new Date().toISOString();
-      const result = await this.st.transaction(async txn => {
-        const state = await txn.get(storageKey) || mockMealState();
-        const event = mockMealNotification(
-          state,
-          "telegram.test:" + sessionId,
+          `telegram.test:${user.id}:${Math.floor(now / 60000)}`,
           "telegram.test",
-          "This is a test notification. No Telegram message was sent.",
-          now,
+          "Test event recorded in Telegram mock. No Telegram message was sent.",
+          new Date(now).toISOString(),
         );
-        await txn.put(storageKey, state);
-        return { event, notifications: state.notifications };
+        await txn.put(stateKey, state);
+        return notification;
       });
-      return J(result);
+      return J({ event });
     }
+    return J({ error: "Meal route not found." }, 404);
+  }
 
-    return J({ error: "Mock meal route not found." }, 404);
+  async runScheduledMeals(req) {
+    if (!this.ownerEmail()) return J({ error: "Scheduled meal automation is disabled until COMPASS_OWNER_EMAIL is configured." }, 503);
+    const body = await readJson(req);
+    const scheduledTime = Number(body?.scheduledTime);
+    if (!Number.isSafeInteger(scheduledTime) || scheduledTime <= 0) return J({ error: "Invalid scheduled event time." }, 400);
+    const timeZone = this.mealTimeZone();
+    const runTime = this.mealRunTime();
+    if (localTimeAt(scheduledTime, timeZone) !== runTime) return J({ ok: true, skipped: "outside configured local run time" });
+
+    const runDate = localDateAt(scheduledTime, timeZone);
+    const runId = `scheduled:${runDate}`;
+    const entries = await this.st.list({ prefix: MEAL_KEY_PREFIX });
+    const results = [];
+    for (const [stateKey] of entries) {
+      const accountId = stateKey.slice(MEAL_KEY_PREFIX.length);
+      const result = await this.st.transaction(async txn => {
+        const account = await txn.get("account:" + accountId);
+        if (!account) return null;
+        const access = await txn.get(PRIVATE_ACCESS_KEY) || emptyPrivateAccess();
+        const role = await this.roleFor(account, access);
+        if (role !== "owner" && role !== "friend") return null;
+        const state = await txn.get(stateKey) || createMealState();
+        if (state.lastScheduledRunAt && localDateAt(Date.parse(state.lastScheduledRunAt), timeZone) === runDate) {
+          return { accountId, skipped: "already ran for this local date" };
+        }
+        const adapter = {
+          listReservations: async () => state.reservations.filter(item => item.status === "CONFIRMED_MOCK"),
+          submit: async (slot, attemptId) => {
+            const duplicate = state.reservations.some(item =>
+              item.serviceDate === slot.serviceDate && item.mealId === slot.mealId && item.status === "CONFIRMED_MOCK",
+            );
+            if (!duplicate) {
+              state.reservations.unshift({
+                id: randomHex(12),
+                attemptId,
+                serviceDate: slot.serviceDate,
+                mealKey: slot.mealKey,
+                mealId: slot.mealId,
+                restaurantId: slot.restaurantId,
+                status: "CONFIRMED_MOCK",
+                source: "COMPASS_MOCK",
+                createdAt: new Date(scheduledTime).toISOString(),
+              });
+            }
+            return { kind: "accepted" };
+          },
+        };
+        const summary = await runAutomationCycle(state, {
+          nowMs: scheduledTime,
+          timeZone,
+          runId,
+          adapter,
+        });
+        await txn.put(stateKey, state);
+        return { accountId, ...summary };
+      });
+      if (result) results.push(result);
+    }
+    return J({ ok: true, runDate, timeZone, runTime, accountsProcessed: results.length, results });
   }
 
   async sync(req) {
@@ -440,8 +553,8 @@ export default {
     if (u.pathname.startsWith("/api/")) {
       const o = req.headers.get("origin");
       if (o && o !== u.origin) return J({ error: "forbidden" }, 403);   // same-origin only
-      const storeName = u.pathname.startsWith("/api/mock-meals/") ? "mock-meals" : "accounts";
-      return env.STORE.get(env.STORE.idFromName(storeName)).fetch(req);
+      if (u.pathname.startsWith("/api/internal/")) return J({ error: "not found" }, 404);
+      return env.STORE.get(env.STORE.idFromName("accounts")).fetch(req);
     }
 
     const leaf = u.pathname.split("/").pop();
@@ -453,5 +566,14 @@ export default {
     }
 
     return env.ASSETS.fetch(req);
+  },
+  async scheduled(controller, env) {
+    const stub = env.STORE.get(env.STORE.idFromName("accounts"));
+    const response = await stub.fetch(new Request("https://compass.internal/api/internal/meals/run", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scheduledTime: controller.scheduledTime }),
+    }));
+    if (!response.ok) throw new Error(`Scheduled meal automation failed with status ${response.status}.`);
   },
 };

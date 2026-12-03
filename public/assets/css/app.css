@@ -124,26 +124,41 @@ body.calm #stats,body.calm .mapx{display:none}
 .rr{display:flex;gap:8px;align-items:center;margin-bottom:8px}.rr .in{margin:0;flex:1}.rr .rn{flex:none}.rr .ib{flex:none}
 #rpx .card .btn.sm{margin-top:8px}
 
-/* Mock meal reservations */
+/* Private mock meal automation */
 .meal-hero{background:linear-gradient(135deg,#d9eee2,#9ccbb0);color:#06301f}
 .meal-hero small{color:#06301f}
 .meal-demo-badge{display:inline-flex;margin-top:8px;padding:8px 13px;border:1px solid currentColor;border-radius:99px;font-size:.78rem;font-weight:700;letter-spacing:.06em}
 .meal-safety{margin:20px 0}
-.meal-slots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:12px;margin:18px 0}
-.meal-slot{min-width:0;margin:0;padding:16px;border:1px solid var(--ln);border-radius:20px;background:var(--s1)}
-.meal-slot legend{padding:0 6px;font-weight:700}
-.meal-slot .in{margin:4px 0 10px}
-.meal-group h3{margin-top:6px}
-.meal-list{padding-left:20px;margin:8px 0 0}
-.meal-list li{margin:6px 0}
-.meal-confirm{margin:20px 0}
-.meal-record{display:flex;align-items:center;justify-content:space-between;gap:16px}
-.meal-record h3{margin:5px 0}
-.meal-status{display:inline-block;margin-top:6px;padding:4px 10px;border-radius:99px;background:var(--s2);font-size:.75rem;font-weight:700}
+.meal-sync-summary{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));margin:18px 0}
+.meal-sync-summary .card{display:flex;flex-direction:column;gap:6px}
+.meal-sync-summary b{font-size:1.04rem;overflow-wrap:anywhere}
+.meal-sync-summary span,.meal-routine-row small{color:var(--mu);font-size:.82rem}
+.meal-routine-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px}
+.meal-routine-day h3{margin:0 0 12px}
+.meal-routine-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(120px,150px);align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--ln)}
+.meal-routine-row .ck{margin:0}
+.meal-routine-row .in,.meal-override-row .in{margin:0}
+.meal-override-date{max-width:260px}
+.meal-override-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;margin:14px 0}
+.meal-override-row{display:grid;align-content:start;gap:8px;padding:14px;border:1px solid var(--ln);border-radius:16px;background:var(--s1)}
+.meal-window{grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:12px}
+.meal-day>header{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.meal-day>header h3{margin:4px 0}
+.meal-day-list,.meal-attempt-list{list-style:none;padding:0;margin:12px 0 0}
+.meal-day-list li,.meal-attempt-list li{display:grid;gap:6px;padding:12px 0;border-top:1px solid var(--ln)}
+.meal-day-list li>div{display:flex;justify-content:space-between;gap:8px}
+.meal-day-list li>div span,.meal-attempt-list li>span{color:var(--mu);text-align:right}
+.meal-status{display:inline-block;width:fit-content;padding:4px 10px;border-radius:99px;background:var(--s2);font-size:.75rem;font-weight:700}
+.meal-status-confirmed{background:#d9eee2;color:#06301f}
+.meal-status-failed,.meal-status-uncertain{background:#ffe5e5;color:#8f2020}
+.meal-status-pending{background:#fff1c8;color:#684e00}
+.meal-details summary{cursor:pointer;font-weight:700}
+.meal-attempt-list small,.meal-notifications small{display:block;color:var(--mu);font-weight:400}
 .meal-notifications{padding-left:20px;margin:16px 0 0}
 .meal-notifications li{margin:10px 0}
-.meal-notifications small{display:block;font-weight:400}
+.meal-empty{color:var(--mu)}
+.meal-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .meal-error{color:#9e2525;font-weight:700}
 #meal-status[data-error=true]{color:#9e2525;font-weight:700}
 #meal-status[data-error=false]{color:var(--mu)}
-@media(max-width:560px){.meal-record{align-items:flex-start;flex-direction:column}.meal-record .btn{width:100%}.meal-demo-badge{border-radius:14px}}
+@media(max-width:560px){.meal-routine-row{grid-template-columns:minmax(0,1fr) minmax(105px,130px);gap:8px}.meal-day-list li>div{align-items:flex-start;flex-direction:column}.meal-day-list li>div span{text-align:left}.meal-demo-badge{border-radius:14px}}

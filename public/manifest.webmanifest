@@ -1,7 +1,7 @@
 {
   "name": "Blueprint Compass",
   "short_name": "Compass",
-  "description": "One next action every day, plus a safe demo meal reservation planner.",
+  "description": "One next action every day, plus private routine-based mock meal automation.",
   "id": "./",
   "start_url": "./?p=index&source=pwa",
   "scope": "./",

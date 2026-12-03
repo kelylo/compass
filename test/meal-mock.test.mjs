@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import {
+  addLocalCalendarDays,
+  createDefaultRoutine,
+  localDateAt,
+  localDateTimeToEpoch,
+  weekdayForDate,
+} from "../meal_automation.js";
+import { loadWorker } from "./load-worker.mjs";
 
-const source = await readFile(new URL("../worker.js", import.meta.url), "utf8");
-const mealClientSource = await readFile(new URL("../public/assets/js/meals.js", import.meta.url), "utf8");
-const { Store, default: worker } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+const { Store, default: worker } = await loadWorker();
+const zone = "Africa/Algiers";
+const PEPPER = "test-only-pepper-value-32-bytes-minimum";
 
 class MemoryStorage {
   values = new Map();
@@ -21,6 +29,12 @@ class MemoryStorage {
 
   async delete(key) {
     return this.values.delete(key);
+  }
+
+  async list({ prefix = "" } = {}) {
+    return new Map([...this.values.entries()]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, value]) => [key, structuredClone(value)]));
   }
 
   async transaction(callback) {
@@ -40,183 +54,196 @@ class MemoryStorage {
   }
 }
 
-const sessionId = "a".repeat(32);
-const makeStore = () => new Store({ storage: new MemoryStorage() }, {});
-const get = (store, path) => store.fetch(new Request(`https://compass.test${path}`));
-const post = (store, path, body) => store.fetch(new Request(`https://compass.test${path}`, {
+const makeStore = (storage = new MemoryStorage()) => new Store({ storage }, {
+  PASSWORD_PEPPER: PEPPER,
+  COMPASS_OWNER_EMAIL: "owner@example.com",
+  MEALS_TIME_ZONE: zone,
+  MEALS_RUN_TIME: "07:00",
+});
+const post = (store, path, body, session, ip = "203.0.113.1") => store.fetch(new Request(`https://compass.test${path}`, {
   method: "POST",
-  headers: { "content-type": "application/json" },
+  headers: {
+    "content-type": "application/json",
+    "cf-connecting-ip": ip,
+    ...(session ? { cookie: `bc_session=${session}` } : {}),
+  },
   body: JSON.stringify(body),
 }));
-const futureDate = () => {
-  const date = new Date();
-  date.setUTCDate(date.getUTCDate() + 1);
-  return date.toISOString().slice(0, 10);
+const put = (store, path, body, session) => store.fetch(new Request(`https://compass.test${path}`, {
+  method: "PUT",
+  headers: { "content-type": "application/json", cookie: `bc_session=${session}` },
+  body: JSON.stringify(body),
+}));
+const get = (store, path, session) => store.fetch(new Request(`https://compass.test${path}`, {
+  headers: session ? { cookie: `bc_session=${session}` } : {},
+}));
+const sessionOf = response => response.headers.get("set-cookie").match(/bc_session=([^;]+)/)[1];
+const encoder = new TextEncoder();
+const toHex = bytes => [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, "0")).join("");
+const digest = async value => toHex(await crypto.subtle.digest("SHA-256", encoder.encode(value)));
+const verifier = async (password, salt) => {
+  const key = await crypto.subtle.importKey("raw", encoder.encode(PEPPER), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return toHex(await crypto.subtle.sign("HMAC", key, encoder.encode(`${salt}:${password}`)));
 };
-const makeSlot = (menuTypeId = "mock-menu-lunch", depotId = "mock-depot-central") => ({
-  serviceDate: futureDate(),
-  menuTypeId,
-  depotId,
+
+async function loginOwner(store) {
+  const id = "owner-meals-account";
+  const salt = id.padEnd(32, "0").slice(0, 32);
+  await store.st.put("email:owner@example.com", id);
+  await store.st.put(`account:${id}`, {
+    id,
+    email: "owner@example.com",
+    salt,
+    verifier: await verifier("a secure owner password", salt),
+    createdAt: Date.now(),
+    revision: 0,
+    data: null,
+  });
+  const response = await post(store, "/api/auth/login", {
+    email: "owner@example.com",
+    password: "a secure owner password",
+  });
+  assert.equal(response.status, 200);
+  return sessionOf(response);
+}
+
+test("the retired anonymous API is closed and private meal routes require authentication", async () => {
+  const store = makeStore();
+  assert.equal((await get(store, "/api/mock-meals/catalog")).status, 410);
+  assert.equal((await get(store, "/api/meals/catalog")).status, 401);
+
+  const response = await worker.fetch(new Request("https://compass.test/api/internal/meals/run", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ scheduledTime: Date.now() }),
+  }), { STORE: { get: () => store } });
+  assert.equal(response.status, 404);
 });
-const createPlan = async (store, slots = [makeSlot()]) => {
-  const response = await post(store, "/api/mock-meals/plans", { sessionId, slots });
-  return { response, body: await response.json() };
-};
-const getState = async store => (await (await get(
-  store,
-  `/api/mock-meals/state?sessionId=${sessionId}`,
-)).json());
 
-test("meal workflow contains no live university adapter or activation flag", () => {
-  const mockRoute = source.slice(source.indexOf("async mockMeals(req, url)"), source.indexOf("async sync(req)"));
-  const universityHosts = /gs-api\.onou\.dz|api-webetu\.mesrs\.dz/i;
-
-  assert.doesNotMatch(mockRoute, universityHosts);
-  assert.doesNotMatch(mockRoute, /\bfetch\s*\(/);
-  assert.doesNotMatch(mealClientSource, universityHosts);
-  assert.doesNotMatch(source, /LIVE_BOOKING_ENABLED/);
-});
-
-test("mock catalog only exposes clearly marked sample IDs", async () => {
-  const response = await get(makeStore(), "/api/mock-meals/catalog");
+test("authenticated catalog only exposes clearly marked mock meals and restaurants", async () => {
+  const store = makeStore();
+  const session = await loginOwner(store);
+  const response = await get(store, "/api/meals/catalog", session);
   const body = await response.json();
 
-  assert.equal(body.mode, "mock");
-  assert.ok(body.menus.every(item => item.id.startsWith("mock-")));
+  assert.equal(response.status, 200);
+  assert.equal(body.mode, "MOCK");
+  assert.ok(body.meals.every(item => item.id.startsWith("mock-")));
   assert.ok(body.restaurants.every(item => item.id.startsWith("mock-")));
 });
 
-test("the public Worker routes meal mock state to its isolated Durable Object", async () => {
-  const instances = new Map();
-  const env = {
-    STORE: {
-      idFromName: name => name,
-      get: name => {
-        if (!instances.has(name)) instances.set(name, new Store({ storage: new MemoryStorage() }, {}));
-        return instances.get(name);
-      },
-    },
-  };
-  const response = await worker.fetch(new Request("https://compass.test/api/mock-meals/catalog"), env);
+test("routine and date overrides survive Store recreation without leaking between accounts", async () => {
+  const storage = new MemoryStorage();
+  const store = makeStore(storage);
+  const ownerSession = await loginOwner(store);
+  const inviteResponse = await post(store, "/api/auth/invites", { email: "friend@example.com" }, ownerSession);
+  const invite = await inviteResponse.json();
+  assert.equal(inviteResponse.status, 201);
+  const friendResponse = await post(store, "/api/auth/register", {
+    email: "friend@example.com",
+    password: "a secure friend password",
+    inviteCode: invite.code,
+  }, undefined, "203.0.113.8");
+  assert.equal(friendResponse.status, 200);
+  const friendSession = sessionOf(friendResponse);
+  const routine = createDefaultRoutine();
+  routine.monday.breakfast = { enabled: true, restaurantId: "mock-depot-campus" };
+  assert.equal((await put(store, "/api/meals/routine", { routine }, ownerSession)).status, 200);
 
-  assert.equal(response.status, 200);
-  assert.deepEqual([...instances.keys()], ["mock-meals"]);
+  const overrideDate = addLocalCalendarDays(localDateAt(Date.now(), zone), 10);
+  const overrides = { lunch: { action: "add", restaurantId: "mock-depot-central" } };
+  assert.equal((await put(store, "/api/meals/overrides", { date: overrideDate, overrides }, ownerSession)).status, 200);
+
+  const secondStore = makeStore(storage);
+  const ownerDashboard = await (await get(secondStore, "/api/meals/dashboard", ownerSession)).json();
+  const friendDashboard = await (await get(secondStore, "/api/meals/dashboard", friendSession)).json();
+  assert.deepEqual(ownerDashboard.routine, routine);
+  assert.deepEqual(ownerDashboard.overrides[overrideDate], overrides);
+  assert.deepEqual(friendDashboard.overrides, {});
+  assert.ok(Object.values(friendDashboard.routine).every(day => Object.values(day).every(meal => !meal.enabled)));
+  assert.equal(ownerDashboard.mode, "MOCK");
 });
 
-test("plan creation rejects repeated and non-catalog slots", async () => {
+test("routine validation rejects invented restaurant IDs and past date overrides", async () => {
   const store = makeStore();
-  const slot = makeSlot();
-  const duplicate = await post(store, "/api/mock-meals/plans", { sessionId, slots: [slot, slot] });
-  assert.equal(duplicate.status, 409);
+  const session = await loginOwner(store);
+  const routine = createDefaultRoutine();
+  routine.monday.lunch = { enabled: true, restaurantId: "real-looking-id" };
+  assert.equal((await put(store, "/api/meals/routine", { routine }, session)).status, 400);
 
-  const unknown = await post(store, "/api/mock-meals/plans", {
-    sessionId,
-    slots: [{ ...makeSlot(), depotId: "real-looking-id" }],
-  });
-  assert.equal(unknown.status, 400);
+  const pastDate = addLocalCalendarDays(localDateAt(Date.now(), zone), -1);
+  const response = await put(store, "/api/meals/overrides", {
+    date: pastDate,
+    overrides: { dinner: { action: "skip" } },
+  }, session);
+  assert.equal(response.status, 400);
 });
 
-test("mock confirmation requires explicit consent, binds the preview, and writes locks before verified results", async () => {
-  const store = makeStore();
-  const slots = [makeSlot(), makeSlot("mock-menu-dinner", "mock-depot-campus")];
-  const { response, body } = await createPlan(store, slots);
-  assert.equal(response.status, 201);
-  assert.equal(body.plan.status, "AWAITING_CONFIRMATION");
+test("Cloudflare scheduled handler runs a persistent rolling mock cycle idempotently", async () => {
+  const storage = new MemoryStorage();
+  const store = makeStore(storage);
+  const session = await loginOwner(store);
+  const today = localDateAt(Date.now(), zone);
+  const tomorrow = addLocalCalendarDays(today, 1);
+  const dayAfterTomorrow = addLocalCalendarDays(today, 2);
+  const routine = createDefaultRoutine();
+  routine[weekdayForDate(tomorrow)].breakfast = { enabled: true, restaurantId: "mock-depot-campus" };
+  routine[weekdayForDate(dayAfterTomorrow)].lunch = { enabled: true, restaurantId: "mock-depot-central" };
+  assert.equal((await put(store, "/api/meals/routine", { routine }, session)).status, 200);
 
-  const noConsent = await post(store, `/api/mock-meals/plans/${body.plan.id}/confirm`, {
-    sessionId, planHash: body.plan.hash, explicit: false,
-  });
-  assert.equal(noConsent.status, 400);
+  const scheduledTime = localDateTimeToEpoch(today, "07:00", zone);
+  const env = { STORE: { idFromName: name => name, get: () => store } };
+  await worker.scheduled({ scheduledTime }, env);
+  await worker.scheduled({ scheduledTime }, env);
 
-  const wrongHash = await post(store, `/api/mock-meals/plans/${body.plan.id}/confirm`, {
-    sessionId, planHash: "wrong", explicit: true,
-  });
-  assert.equal(wrongHash.status, 409);
-  assert.equal((await getState(store)).reservations.length, 0);
-
-  const { body: nextPlan } = await createPlan(store, slots);
-  const confirmed = await post(store, `/api/mock-meals/plans/${nextPlan.plan.id}/confirm`, {
-    sessionId, planHash: nextPlan.plan.hash, explicit: true,
-  });
-  const result = await confirmed.json();
-  assert.equal(confirmed.status, 200);
-  assert.equal(result.plan.status, "CONFIRMED");
-  assert.deepEqual(result.plan.lifecycle.map(item => item.status), [
-    "SUBMITTING", "LOCKS_WRITTEN", "MOCK_SUBMISSION", "BOOKED_VERIFIED",
-  ]);
-  assert.equal(result.reservations.length, 2);
-  assert.ok(result.reservations.every(item => item.status === "BOOKED_VERIFIED"));
-  const state = await getState(store);
-  assert.equal(state.locks.length, 2);
-  assert.ok(state.locks.every(lock => lock.status === "BOOKED_VERIFIED"));
-  assert.equal(state.notifications.filter(event => event.type === "reservation.confirmed").length, 1);
+  const state = await storage.get("account-meals:owner-meals-account");
+  assert.equal(state.reservations.length, 2);
+  assert.ok(state.reservations.every(item => item.status === "CONFIRMED_MOCK" && item.source === "COMPASS_MOCK"));
+  assert.equal(state.attemptHistory.filter(item => item.status === "CONFIRMED").length, 2);
+  assert.equal(state.notifications.filter(event => event.type === "meal.confirmed").length, 2);
+  assert.equal(state.notifications.filter(event => event.type === "meal.reminder").length, 1);
+  assert.ok(state.lastSyncAt);
+  assert.ok(state.lastScheduledRunAt);
 });
 
-test("confirmed slots cannot be duplicated and a confirmation cannot be replayed", async () => {
+test("mock notification test events are deduplicated and never claim real delivery", async () => {
   const store = makeStore();
-  const { body } = await createPlan(store);
-  const path = `/api/mock-meals/plans/${body.plan.id}/confirm`;
-  const confirmation = { sessionId, planHash: body.plan.hash, explicit: true };
-  assert.equal((await post(store, path, confirmation)).status, 200);
-  assert.equal((await post(store, path, confirmation)).status, 409);
-  assert.equal((await createPlan(store)).response.status, 409);
-  assert.equal((await getState(store)).reservations.length, 1);
-});
+  const session = await loginOwner(store);
+  const first = await (await post(store, "/api/meals/notifications/test", {}, session)).json();
+  const second = await (await post(store, "/api/meals/notifications/test", {}, session)).json();
+  const dashboard = await (await get(store, "/api/meals/dashboard", session)).json();
 
-test("concurrent confirmations for the same mock slot are serialized by the lock", async () => {
-  const store = makeStore();
-  const slot = makeSlot();
-  const first = await createPlan(store, [slot]);
-  const second = await createPlan(store, [slot]);
-  const confirm = item => post(store, `/api/mock-meals/plans/${item.body.plan.id}/confirm`, {
-    sessionId, planHash: item.body.plan.hash, explicit: true,
-  });
-
-  const responses = await Promise.all([confirm(first), confirm(second)]);
-  assert.deepEqual(responses.map(response => response.status).sort(), [200, 409]);
-  const state = await getState(store);
-  assert.equal(state.reservations.length, 1);
-  assert.equal(state.locks.length, 1);
-});
-
-test("Telegram mock test events are recorded once without a real delivery", async () => {
-  const store = makeStore();
-  const path = "/api/mock-meals/telegram/test";
-  const first = await (await post(store, path, { sessionId })).json();
-  const repeated = await (await post(store, path, { sessionId })).json();
-  const state = await getState(store);
-
-  assert.equal(first.event.eventKey, `telegram.test:${sessionId}`);
+  assert.equal(first.event.id, second.event.id);
   assert.equal(first.event.status, "MOCK_SENT");
+  assert.equal(first.event.channel, "Telegram mock");
   assert.match(first.event.message, /No Telegram message was sent/);
-  assert.equal(repeated.event.id, first.event.id);
-  assert.equal(state.notifications.filter(event => event.type === "telegram.test").length, 1);
+  assert.equal(dashboard.notifications.filter(event => event.type === "telegram.test").length, 1);
 });
 
-test("mock cancellation moves a reservation to history and records a deduplicated notification", async () => {
+test("expired sessions create a durable mock authentication-expiry event", async () => {
   const store = makeStore();
-  const { body } = await createPlan(store);
-  const confirmed = await post(store, `/api/mock-meals/plans/${body.plan.id}/confirm`, {
-    sessionId, planHash: body.plan.hash, explicit: true,
-  });
-  const reservation = (await confirmed.json()).reservations[0];
-  const path = `/api/mock-meals/reservations/${reservation.id}/cancel`;
+  const id = "expired-meals-account";
+  await store.st.put(`account:${id}`, { id, email: "expired@example.com", revision: 0, data: null });
+  const token = "d".repeat(64);
+  await store.st.put(`session:${await digest(token)}`, { id, expires: Date.now() - 1 });
 
-  assert.equal((await post(store, path, { sessionId })).status, 200);
-  assert.equal((await post(store, path, { sessionId })).status, 404);
-  const state = await getState(store);
-  assert.equal(state.reservations[0].status, "CANCELLED");
-  assert.equal(state.locks[0].status, "CANCELLED");
-  assert.equal(state.notifications.filter(event => event.type === "reservation.cancelled").length, 1);
+  assert.equal((await get(store, "/api/auth/me", token)).status, 401);
+  const state = await store.st.get(`account-meals:${id}`);
+  assert.equal(state.notifications[0].type, "auth.expired");
+  assert.equal(state.notifications[0].status, "MOCK_SENT");
+  assert.match(state.notifications[0].message, /no real Telegram message was sent/);
 });
 
-test("mock meal sessions are isolated and do not accept malformed IDs", async () => {
-  const store = makeStore();
-  const created = await createPlan(store);
-  assert.equal(created.response.status, 201);
+test("scheduled adapter and PWA contain no live university or Telegram delivery path", async () => {
+  const workerSource = await readFile(new URL("../worker.js", import.meta.url), "utf8");
+  const mealClientSource = await readFile(new URL("../public/assets/js/meals.js", import.meta.url), "utf8");
+  const start = workerSource.indexOf("async runScheduledMeals(req)");
+  const end = workerSource.indexOf("async sync(req)");
+  const scheduledAdapter = workerSource.slice(start, end);
 
-  const isolated = await get(store, `/api/mock-meals/state?sessionId=${"b".repeat(32)}`);
-  assert.deepEqual(await isolated.json(), { plans: [], reservations: [], locks: [], notifications: [] });
-  const invalid = await get(store, "/api/mock-meals/state?sessionId=not-a-session");
-  assert.equal(invalid.status, 400);
+  assert.ok(start >= 0 && end > start);
+  assert.doesNotMatch(scheduledAdapter, /gs-api\.onou\.dz|api-webetu\.mesrs\.dz/i);
+  assert.doesNotMatch(scheduledAdapter, /\bfetch\s*\(/);
+  assert.doesNotMatch(workerSource, /LIVE_BOOKING_ENABLED/);
+  assert.doesNotMatch(mealClientSource, /gs-api\.onou\.dz|api-webetu\.mesrs\.dz|api\.telegram\.org/i);
 });

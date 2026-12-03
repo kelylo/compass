@@ -8,6 +8,13 @@
     "binding": "ASSETS",
     "run_worker_first": ["/api/*", "/*.html"]
   },
+  "vars": {
+    "MEALS_TIME_ZONE": "Africa/Algiers",
+    "MEALS_RUN_TIME": "07:00"
+  },
+  "triggers": {
+    "crons": ["0 6 * * *"]
+  },
   "durable_objects": { "bindings": [{ "name": "STORE", "class_name": "Store" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Store"] }]
 }

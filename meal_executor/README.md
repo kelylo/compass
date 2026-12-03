@@ -1,8 +1,10 @@
-# Compass meal reservation prototype
+# Compass Meals
 
-The existing Compass PWA now includes a meal planner at `/?p=meals`. It connects only to the same-origin `/api/mock-meals/*` routes in `worker.js`. The mock catalog uses `mock-` IDs, is isolated by an anonymous browser-generated mock session, and never contacts WebEtu, ONOU, or Telegram. It does not request or store university credentials, tokens, UUIDs, or student identifiers. There is no live-booking configuration switch.
+The Compass PWA at `/?p=meals` lets an approved account save a Monday–Sunday breakfast/lunch/dinner routine, assign mock restaurants, and add date-specific skip/add/change overrides. A Cloudflare Cron Trigger independently maintains today's and the next two local dates, applies the 24-hour cutoff, checks existing mock reservations, records attempts, verifies each mock result, and never automatically retries uncertain outcomes.
 
-The flow supports date, sample meal, and sample restaurant selection; restaurant-grouped previews; explicit confirmation; per-slot mock submission locks; verified mock outcomes; duplicate prevention; cancellation; upcoming/history status; and deduplicated Telegram-style mock events. Mock state is stored in a dedicated Durable Object, separate from account/profile data.
+Routine and override state, attempts, confirmed mock reservations, notifications, and sync timestamps are stored per account in the Compass account Durable Object. The scheduled job runs at 07:00 `Africa/Algiers` time. Dashboard cards, history, and Telegram-style notification events are simulated data only; no university API, student credentials, or Telegram delivery is used.
+
+The earlier anonymous `/api/mock-meals/*` API is retired with HTTP 410. Meal endpoints require an owner-approved account; public registration is disabled and the owner issues single-use invites for no more than five friends. Deployment must preserve the exact existing `PASSWORD_PEPPER` and configure `COMPASS_OWNER_EMAIL` as Cloudflare Worker secrets. See the root README before deploying.
 
 The Python executor below remains a separate offline safety engine. Its client and validator protocols are extension seams, not live integrations.
 
