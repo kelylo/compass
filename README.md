@@ -2,6 +2,8 @@
 
 Blueprint Compass is an installable, offline-capable PWA. Deploy it as a Cloudflare Worker with Static Assets, not as a Pages-only project: `worker.js` provides account sync and `wrangler.jsonc` serves `public/` and binds the profile store.
 
+**Live app:** [Open Blueprint Compass](https://compass.kelylo.workers.dev/?p=index&source=pwa).
+
 ## Deploy to Cloudflare
 
 For a new deployment, install Node.js and run these commands from the repository root:
