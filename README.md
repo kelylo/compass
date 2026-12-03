@@ -21,7 +21,7 @@ Compass Meals and profile sync require an approved account. Public registration 
 
 ## Meal routines and scheduled mock reservations
 
-Compass Meals stores each account's weekly routine, date overrides, booking attempts, mock reservations, notifications, and sync timestamps in the account Durable Object. A Cloudflare Cron Trigger runs daily at 06:00 UTC (07:00 in `Africa/Algiers`) without relying on an open browser. It plans today and the next two local dates, applies the 24-hour cutoff, prevents duplicates, verifies mock bookings, and marks unfinished submissions uncertain rather than retrying them. All meal IDs, restaurants, reservations, and Telegram-style notifications are simulated; the app makes no university booking or Telegram delivery requests.
+Compass Meals stores each account's weekly routine, date overrides, booking attempts, mock reservations, notifications, and sync timestamps in the account Durable Object. The Wrangler `exports` entry retains the existing SQLite `Store` namespace; it is a configuration migration, not a new database. Do not delete or rename that class. A Cloudflare Cron Trigger runs daily at 06:00 UTC (07:00 in `Africa/Algiers`) without relying on an open browser. It plans today and the next two local dates, applies the 24-hour cutoff, prevents duplicates, verifies mock bookings, and marks unfinished submissions uncertain rather than retrying them. All meal IDs, restaurants, reservations, and Telegram-style notifications are simulated; the app makes no university booking or Telegram delivery requests.
 
 Before deploying this private configuration, set these **Worker secrets** in Cloudflare under **Workers & Pages > your Worker > Settings > Variables and Secrets**:
 
